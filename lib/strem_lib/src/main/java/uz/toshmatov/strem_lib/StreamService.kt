@@ -2,6 +2,7 @@ package uz.toshmatov.strem_lib
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -31,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 
 enum class CameraState {
     Disconnected, USB, Phone
@@ -97,7 +99,7 @@ class StreamService : Service() {
         if (savedEndpoint != null) {
             endpoint = savedEndpoint
             serviceScope.launch {
-                delay(1000)
+                delay(1000.milliseconds)
                 startStreamRtp(savedEndpoint, lastConfig)
             }
         }
@@ -112,7 +114,7 @@ class StreamService : Service() {
             }
 
             serviceScope.launch {
-                delay(500)
+                delay(500.milliseconds)
                 startStreamRtp(url, lastConfig)
             }
         }
@@ -120,6 +122,8 @@ class StreamService : Service() {
         return START_STICKY
     }
 
+    // Intentionally empty: app swiped from Recent Apps must NOT stop monitoring —
+    // streaming continues in background, so stopSelf()/cleanup is deliberately not called here.
     override fun onTaskRemoved(rootIntent: Intent?) {}
 
     override fun onDestroy() {
@@ -148,6 +152,7 @@ class StreamService : Service() {
             .setContentText("Streaming service running…")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentPendingIntent())
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -178,8 +183,23 @@ class StreamService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentPendingIntent())
             .build()
         notificationManager.notify(NOTIFY_ID, notification)
+    }
+
+    // Tapping the notification opens the host app's launcher activity.
+    // strem_lib can't reference uz.toshmatov.otg_usb_camera.ui.MainActivity directly
+    // (it lives in the app module), so resolve the launch intent via the package manager.
+    private fun contentPendingIntent(): PendingIntent? {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+            ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP) }
+            ?: return null
+
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+
+        return PendingIntent.getActivity(this, NOTIFY_ID, launchIntent, flags)
     }
 
     private fun initializeUSBMonitor() {
@@ -217,11 +237,11 @@ class StreamService : Service() {
 
                 // Coroutine bilan ishlash
                 serviceScope.launch {
-                    delay(300)
+                    delay(300.milliseconds)
                     prepareRtmpUSB()
                     runCatching { rtmpUSB?.startPreview(camera, cameraWidth, cameraHeight) }
                     endpoint?.let { url ->
-                        delay(350)
+                        delay(350.milliseconds)
                         startStreamRtp(url, lastConfig)
                     }
                 }
@@ -238,7 +258,7 @@ class StreamService : Service() {
             serviceScope.launch {
                 _isStreamingFlow.emit(false)
                 _cameraStateFlow.emit(CameraState.Phone)
-                delay(300)
+                delay(300.milliseconds)
                 startPreview() // phone camera preview'ga qaytish
             }
         }
@@ -259,7 +279,7 @@ class StreamService : Service() {
             serviceScope.launch {
                 _isStreamingFlow.emit(false)
                 _cameraStateFlow.emit(CameraState.Phone)
-                delay(300)
+                delay(300.milliseconds)
                 startPreview() // phone camera preview'ga qaytish
             }
         }

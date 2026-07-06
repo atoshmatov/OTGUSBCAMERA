@@ -12,6 +12,7 @@
             <option value="$PROJECT_DIR$" />
             <option value="$PROJECT_DIR$/app" />
             <option value="$PROJECT_DIR$/lib" />
+            <option value="$PROJECT_DIR$/lib/face_recognition_lib" />
             <option value="$PROJECT_DIR$/lib/libuvccamera" />
             <option value="$PROJECT_DIR$/lib/strem_lib" />
           </set>
