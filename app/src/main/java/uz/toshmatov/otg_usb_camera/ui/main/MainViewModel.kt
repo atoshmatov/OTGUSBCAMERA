@@ -48,6 +48,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _cameraState = MutableStateFlow<CameraState>(CameraState.Disconnected)
     val cameraState: StateFlow<CameraState> = _cameraState.asStateFlow()
 
+    // 0 = FRONT, 1 = BACK — actual live phone camera facing (only meaningful when cameraState == Phone)
+    private val _phoneCameraFacing = MutableStateFlow(1)
+    val phoneCameraFacing: StateFlow<Int> = _phoneCameraFacing.asStateFlow()
+
     private val _snapshotState = MutableStateFlow<SnapshotState>(SnapshotState.Idle)
     val snapshotState: StateFlow<SnapshotState> = _snapshotState.asStateFlow()
 
@@ -55,26 +59,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var service: StreamService? = null
     private var streamCollectJob: Job? = null
     private var cameraStateCollectJob: Job? = null
+    private var phoneCameraFacingCollectJob: Job? = null
 
     fun attachService(streamService: StreamService) {
         service = streamService
         streamCollectJob?.cancel()
         cameraStateCollectJob?.cancel()
+        phoneCameraFacingCollectJob?.cancel()
         streamCollectJob = viewModelScope.launch(Dispatchers.IO) {
             streamService.isStreamingFlow.collect { _isStreaming.value = it }
         }
         cameraStateCollectJob = viewModelScope.launch(Dispatchers.IO) {
             streamService.cameraStateFlow.collect { _cameraState.value = it }
         }
+        phoneCameraFacingCollectJob = viewModelScope.launch(Dispatchers.IO) {
+            streamService.phoneCameraFacingFlow.collect { _phoneCameraFacing.value = it }
+        }
     }
 
     fun detachService() {
         streamCollectJob?.cancel()
         cameraStateCollectJob?.cancel()
+        phoneCameraFacingCollectJob?.cancel()
         streamCollectJob = null
         cameraStateCollectJob = null
+        phoneCameraFacingCollectJob = null
         service = null
         _isStreaming.value = false
+    }
+
+    /** Front/back kamera almashtirish — faqat telefon kamerasi ishlatilayotganda chaqiriladi. */
+    fun switchPhoneCamera() {
+        val s = service ?: return
+        viewModelScope.launch(Dispatchers.IO) { s.switchPhoneCamera() }
     }
 
     fun updateStreamingState(isStreaming: Boolean) {

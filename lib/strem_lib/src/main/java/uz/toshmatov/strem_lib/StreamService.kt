@@ -54,6 +54,14 @@ class StreamService : Service() {
     private var rtmpCamera2: RtmpCamera2? = null
     private var isUsingPhoneCamera = false
 
+    // true once prepareVideo()/prepareAudio() succeeded for the current rtmpCamera2 instance.
+    // Camera2Base.prepareVideo() only calls its internal stopPreview() when the requested
+    // width/height/fps/rotation differ from what's already running — so as long as we only
+    // call prepareVideo() once (before startPreview) and reuse it, starting/stopping the
+    // RTMP stream never touches the camera or the GL thread a second time.
+    private var phoneCameraPrepared = false
+    private var preparedConfig: StreamConfig? = null
+
     var cameraWidth = 1280
     var cameraHeight = 960
 
@@ -64,6 +72,11 @@ class StreamService : Service() {
 
     private val _cameraStateFlow = MutableStateFlow<CameraState>(CameraState.Disconnected)
     val cameraStateFlow = _cameraStateFlow.asStateFlow()
+
+    // 0 = FRONT, 1 = BACK — reflects the ACTUAL live phone camera facing (post fallback/switch),
+    // not just the requested preference.
+    private val _phoneCameraFacingFlow = MutableStateFlow(1)
+    val phoneCameraFacingFlow = _phoneCameraFacingFlow.asStateFlow()
 
     val isStreaming: Boolean
         get() {
@@ -84,6 +97,7 @@ class StreamService : Service() {
         fun getService(): StreamService = this@StreamService
         fun streamingFlow() = isStreamingFlow
         fun cameraStateFlow() = cameraStateFlow
+        fun phoneCameraFacingFlow() = phoneCameraFacingFlow
     }
 
     override fun onBind(intent: Intent): IBinder = binder
@@ -309,10 +323,14 @@ class StreamService : Service() {
     private fun cleanupPhoneCamera() {
         val cam2 = rtmpCamera2 ?: run {
             isUsingPhoneCamera = false
+            phoneCameraPrepared = false
+            preparedConfig = null
             return
         }
         rtmpCamera2 = null
         isUsingPhoneCamera = false
+        phoneCameraPrepared = false
+        preparedConfig = null
         // stopPreview first — GL thread stops.
         // Sleep 100 ms — GL thread fully exits before Camera2 session closes.
         // Reverse order (stopStream → stopPreview) would close the Camera2 session while
@@ -367,84 +385,157 @@ class StreamService : Service() {
         }
     }
 
+    // Only the fields that matter to Camera2Base.prepareVideo()'s internal "did the config
+    // change" check. preferredFacing is intentionally excluded — flipping camera is handled
+    // live via switchCamera() and never requires re-preparing the encoder.
+    private fun encoderConfigMatches(a: StreamConfig, b: StreamConfig): Boolean =
+        a.videoWidth == b.videoWidth && a.videoHeight == b.videoHeight &&
+            a.fps == b.fps && a.videoBitrateKbps == b.videoBitrateKbps &&
+            a.audioBitrateKbps == b.audioBitrateKbps
+
     private fun startPhoneCameraStream(endpoint: String, config: StreamConfig): Boolean {
+        val camera2 = rtmpCamera2
         return try {
-            Log.d(TAG, "Starting phone camera stream to $endpoint")
-
-            val view = openGlView ?: run {
-                Log.e(TAG, "Cannot start phone camera stream: OpenGlView not attached")
-                return false
-            }
-
-            // Always tear down any existing instance before creating a new one.
-            // Reusing an old instance means prepareVideo() calls stopPreview() internally,
-            // which races with the still-running GL thread → EGL_BAD_ACCESS → native abort.
-            val oldCam = rtmpCamera2
-            if (oldCam != null) {
-                rtmpCamera2 = null
-                isUsingPhoneCamera = false
-                runCatching { if (oldCam.isOnPreview) oldCam.stopPreview() }
-                Thread.sleep(150) // wait for GL thread to fully stop (called on IO thread)
-                runCatching { if (oldCam.isStreaming) oldCam.stopStream() }
-                Thread.sleep(50)
-            }
-
-            // Fresh instance — no lingering GL thread from a previous session
-            val camera2 = RtmpCamera2(view, phoneCameraConnectChecker).also {
-                rtmpCamera2 = it
-            }
-
-            val videoReady = camera2.prepareVideo(
-                config.videoWidth,
-                config.videoHeight,
-                config.fps,
-                config.videoBitrateKbps * 1000,
-                2,
-                0
-            )
-            val audioReady = camera2.prepareAudio(
-                config.audioBitrateKbps * 1000,
-                44_100,
-                true,
-                false,
-                false
-            )
-
-            if (!videoReady || !audioReady) {
-                Log.e(TAG, "RtmpCamera2 prepare failed: video=$videoReady audio=$audioReady")
-                rtmpCamera2 = null
-                return false
-            }
-
-            // config.preferredFacing: 0=FRONT, 1=BACK
-            val primary = if (config.preferredFacing == 0) CameraHelper.Facing.FRONT else CameraHelper.Facing.BACK
-            val fallback = if (primary == CameraHelper.Facing.FRONT)
-                CameraHelper.Facing.BACK else CameraHelper.Facing.FRONT
-
-            try {
-                camera2.startPreview(primary)
-            } catch (e: Exception) {
-                Log.w(TAG, "$primary camera failed, trying $fallback: ${e.message}")
-                try {
-                    camera2.startPreview(fallback)
-                } catch (e2: Exception) {
-                    Log.e(TAG, "Both cameras failed: ${e2.message}")
-                    rtmpCamera2 = null
-                    return false
+            if (camera2 != null && camera2.isOnPreview) {
+                // Fast path: preview (camera + GL thread) is already running from
+                // startPreview(). Reuse it — only (re)prepare the encoder if needed, then
+                // call startStream(). This never calls stopPreview()/startPreview() again,
+                // so there is no second GL thread and no EGL_BAD_ACCESS race.
+                if (!phoneCameraPrepared || preparedConfig?.let { encoderConfigMatches(it, config) } != true) {
+                    val videoReady = camera2.prepareVideo(
+                        config.videoWidth, config.videoHeight, config.fps,
+                        config.videoBitrateKbps * 1000, 2, 0
+                    )
+                    val audioReady = camera2.prepareAudio(
+                        config.audioBitrateKbps * 1000, 44_100, true, false, false
+                    )
+                    phoneCameraPrepared = videoReady && audioReady
+                    preparedConfig = config
+                    if (!phoneCameraPrepared) {
+                        Log.e(TAG, "Phone camera re-prepare failed: video=$videoReady audio=$audioReady")
+                        return false
+                    }
                 }
+                camera2.startStream(endpoint)
+                isUsingPhoneCamera = true
+                showNotification("Phone Camera Streaming")
+                Log.d(TAG, "Phone camera stream started (reusing live preview, no camera restart)")
+                true
+            } else {
+                startPhoneCameraStreamFullRebuild(endpoint, config)
             }
-
-            camera2.startStream(endpoint)
-            isUsingPhoneCamera = true
-            showNotification("Phone Camera Streaming")
-            Log.d(TAG, "Phone camera stream started")
-            true
         } catch (e: Exception) {
             Log.e(TAG, "Error starting phone camera stream: ${e.message}")
             rtmpCamera2 = null
+            phoneCameraPrepared = false
+            preparedConfig = null
             isUsingPhoneCamera = false
             serviceScope.launch { _isStreamingFlow.emit(false) }
             false
+        }
+    }
+
+    /**
+     * Fallback for when there is no live preview to reuse (e.g. preview was never started,
+     * the view wasn't ready yet, or a previous instance is in an unknown state).
+     * Always tears down any existing instance before creating a new one — reusing an old
+     * instance means prepareVideo() could call stopPreview() internally, which would race
+     * with a still-running GL thread → EGL_BAD_ACCESS → native abort. A brand-new instance
+     * always has onPreview == false, so prepareVideo() never triggers that internal
+     * stopPreview() path.
+     */
+    private fun startPhoneCameraStreamFullRebuild(endpoint: String, config: StreamConfig): Boolean {
+        Log.d(TAG, "Starting phone camera stream (full rebuild) to $endpoint")
+
+        val view = openGlView ?: run {
+            Log.e(TAG, "Cannot start phone camera stream: OpenGlView not attached")
+            return false
+        }
+
+        val oldCam = rtmpCamera2
+        if (oldCam != null) {
+            rtmpCamera2 = null
+            phoneCameraPrepared = false
+            preparedConfig = null
+            isUsingPhoneCamera = false
+            runCatching { if (oldCam.isOnPreview) oldCam.stopPreview() }
+            Thread.sleep(150) // wait for GL thread to fully stop (called on IO thread)
+            runCatching { if (oldCam.isStreaming) oldCam.stopStream() }
+            Thread.sleep(50)
+        }
+
+        // Fresh instance — no lingering GL thread from a previous session
+        val camera2 = RtmpCamera2(view, phoneCameraConnectChecker).also {
+            rtmpCamera2 = it
+        }
+
+        val videoReady = camera2.prepareVideo(
+            config.videoWidth,
+            config.videoHeight,
+            config.fps,
+            config.videoBitrateKbps * 1000,
+            2,
+            0
+        )
+        val audioReady = camera2.prepareAudio(
+            config.audioBitrateKbps * 1000,
+            44_100,
+            true,
+            false,
+            false
+        )
+
+        if (!videoReady || !audioReady) {
+            Log.e(TAG, "RtmpCamera2 prepare failed: video=$videoReady audio=$audioReady")
+            rtmpCamera2 = null
+            return false
+        }
+        phoneCameraPrepared = true
+        preparedConfig = config
+
+        // config.preferredFacing: 0=FRONT, 1=BACK
+        val primary = if (config.preferredFacing == 0) CameraHelper.Facing.FRONT else CameraHelper.Facing.BACK
+        val fallback = if (primary == CameraHelper.Facing.FRONT)
+            CameraHelper.Facing.BACK else CameraHelper.Facing.FRONT
+
+        try {
+            camera2.startPreview(primary)
+        } catch (e: Exception) {
+            Log.w(TAG, "$primary camera failed, trying $fallback: ${e.message}")
+            try {
+                camera2.startPreview(fallback)
+            } catch (e2: Exception) {
+                Log.e(TAG, "Both cameras failed: ${e2.message}")
+                rtmpCamera2 = null
+                phoneCameraPrepared = false
+                preparedConfig = null
+                return false
+            }
+        }
+
+        camera2.startStream(endpoint)
+        isUsingPhoneCamera = true
+        showNotification("Phone Camera Streaming")
+        Log.d(TAG, "Phone camera stream started (full rebuild)")
+        serviceScope.launch { _phoneCameraFacingFlow.emit(if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1) }
+        return true
+    }
+
+    /**
+     * Front/back kamera almashtirish — faqat telefon kamerasi ishlatilayotganda chaqiriladi.
+     * Camera2Base.switchCamera() kutubxonaning birinchi darajali qo'llab-quvvatlanadigan
+     * operatsiyasi — preview yoki stream paytida xavfsiz, GL thread qayta yaratilmaydi.
+     */
+    fun switchPhoneCamera() {
+        if (uvcCamera != null) return // USB rejimida kerak emas
+        val camera2 = rtmpCamera2 ?: return
+        try {
+            camera2.switchCamera()
+            val newFacing = if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1
+            lastConfig = lastConfig.copy(preferredFacing = newFacing)
+            serviceScope.launch { _phoneCameraFacingFlow.emit(newFacing) }
+        } catch (e: Exception) {
+            Log.e(TAG, "switchCamera failed: ${e.message}")
         }
     }
 
@@ -454,16 +545,27 @@ class StreamService : Service() {
             serviceScope.launch { _isStreamingFlow.emit(true) }
         }
 
+        // NOTE on the three handlers below: they used to just null out `rtmpCamera2` without
+        // ever calling stopPreview() on the old instance — orphaning its camera + GL thread
+        // (still alive, still rendering) while the service believed no phone camera existed.
+        // That was tolerable when preview was never shown before a stream started (nothing
+        // was watching the orphaned surface), but now that startPreview() opens a persistent,
+        // always-visible preview, an orphaned GL thread here would collide with the next
+        // startPreview() call creating a second one on the same OpenGlView →
+        // EGL_BAD_ACCESS. cleanupPhoneCamera() performs the same guarded
+        // stopPreview()+sleep+stopStream() teardown used everywhere else in this file, then
+        // we restore a plain (stream-less) preview so the user isn't left on a black screen
+        // after a failed/dropped connection.
         override fun onConnectionFailedRtmp(reason: String) {
             Log.e(TAG, "Phone camera connection failed: $reason")
             showNotification("Phone camera failed: $reason")
+            cleanupPhoneCamera()
             serviceScope.launch {
                 _isStreamingFlow.emit(false)
                 _cameraStateFlow.emit(CameraState.Phone)
+                delay(300.milliseconds)
+                startPreview()
             }
-            rtmpCamera2?.stopStream()
-            rtmpCamera2 = null
-            isUsingPhoneCamera = false
         }
 
         override fun onConnectionStartedRtmp(rtmpUrl: String) = showNotification("Phone camera connecting...")
@@ -471,17 +573,24 @@ class StreamService : Service() {
 
         override fun onDisconnectRtmp() {
             showNotification("Phone camera disconnected")
-            serviceScope.launch { _isStreamingFlow.emit(false) }
-            rtmpCamera2 = null
-            isUsingPhoneCamera = false
+            cleanupPhoneCamera()
+            serviceScope.launch {
+                _isStreamingFlow.emit(false)
+                _cameraStateFlow.emit(CameraState.Phone)
+                delay(300.milliseconds)
+                startPreview()
+            }
         }
 
         override fun onAuthErrorRtmp() {
             showNotification("Phone camera auth error")
-            serviceScope.launch { _isStreamingFlow.emit(false) }
-            rtmpCamera2?.stopStream()
-            rtmpCamera2 = null
-            isUsingPhoneCamera = false
+            cleanupPhoneCamera()
+            serviceScope.launch {
+                _isStreamingFlow.emit(false)
+                _cameraStateFlow.emit(CameraState.Phone)
+                delay(300.milliseconds)
+                startPreview()
+            }
         }
 
         override fun onAuthSuccessRtmp() = showNotification("Phone camera auth success")
@@ -497,9 +606,15 @@ class StreamService : Service() {
                         runCatching { if (cam.isOnPreview) cam.stopPreview() }
                         runCatching { if (cam.isStreaming) cam.stopStream() }
                         rtmpCamera2 = null
+                        phoneCameraPrepared = false
+                        preparedConfig = null
                     } else {
-                        // Normal stop: faqat stream, preview davom etadi
+                        // Normal stop: faqat stream to'xtaydi, preview (kamera + GL thread)
+                        // davom etadi. cam.stopStream() video/audio encoder kodeklarini
+                        // release qiladi — shuning uchun keyingi startStream() dan oldin
+                        // startPhoneCameraStream() qayta prepareVideo/prepareAudio chaqiradi.
                         runCatching { if (cam.isStreaming) cam.stopStream() }
+                        phoneCameraPrepared = false
                     }
                 }
                 isUsingPhoneCamera = false
@@ -520,20 +635,81 @@ class StreamService : Service() {
                 runCatching { rtmpUSB?.startPreview(cam, cameraWidth, cameraHeight) }
             }
         } else {
-            // Phone camera: DO NOT start preview here.
-            // Starting preview creates GL thread 1; prepareVideo() inside startStream
-            // triggers stopPreview() internally → GL thread 2 starts before thread 1 stops
-            // → two GL threads on a single OpenGlView → EGL_BAD_ACCESS → native abort.
-            // Camera is opened only when streaming begins (startPhoneCameraStream).
-            // Just emit Phone state so the UI can update accordingly.
+            startPhoneCameraPreview()
+        }
+    }
+
+    /**
+     * Phone camera: opens the camera + GL preview WITHOUT starting the RTMP stream, so the
+     * user sees a live feed as soon as they land on the screen (matches USB camera UX).
+     *
+     * Safe by construction: prepareVideo()/prepareAudio() are called ONCE per RtmpCamera2
+     * instance, BEFORE startPreview(). At that point onPreview is always false, so
+     * Camera2Base.prepareVideo()'s internal "config changed → stopPreview()" branch is never
+     * taken. startStream() later reuses this same running camera + GL thread (see
+     * startPhoneCameraStream()) — it never calls stopPreview()/startPreview() again, so there
+     * is only ever one GL thread on the OpenGlView.
+     */
+    private fun startPhoneCameraPreview() {
+        val view = openGlView ?: run {
+            // No view attached yet — nothing to render into. The caller (setView) always
+            // triggers startPreview() again once a view is available.
+            serviceScope.launch { _cameraStateFlow.emit(CameraState.Phone) }
+            return
+        }
+        try {
+            val camera2 = rtmpCamera2 ?: RtmpCamera2(view, phoneCameraConnectChecker).also {
+                rtmpCamera2 = it
+                phoneCameraPrepared = false
+            }
+
+            if (!phoneCameraPrepared) {
+                val videoReady = camera2.prepareVideo(
+                    lastConfig.videoWidth, lastConfig.videoHeight, lastConfig.fps,
+                    lastConfig.videoBitrateKbps * 1000, 2, 0
+                )
+                val audioReady = camera2.prepareAudio(
+                    lastConfig.audioBitrateKbps * 1000, 44_100, true, false, false
+                )
+                phoneCameraPrepared = videoReady && audioReady
+                preparedConfig = lastConfig
+                if (!phoneCameraPrepared) {
+                    Log.e(TAG, "Phone camera preview prepare failed: video=$videoReady audio=$audioReady")
+                }
+            }
+
+            if (!camera2.isOnPreview) {
+                // lastConfig.preferredFacing: 0=FRONT, 1=BACK
+                val primary = if (lastConfig.preferredFacing == 0) CameraHelper.Facing.FRONT else CameraHelper.Facing.BACK
+                val fallback = if (primary == CameraHelper.Facing.FRONT)
+                    CameraHelper.Facing.BACK else CameraHelper.Facing.FRONT
+                try {
+                    camera2.startPreview(primary)
+                } catch (e: Exception) {
+                    Log.w(TAG, "$primary camera preview failed, trying $fallback: ${e.message}")
+                    camera2.startPreview(fallback)
+                }
+            }
+
+            serviceScope.launch {
+                _phoneCameraFacingFlow.emit(if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1)
+                _cameraStateFlow.emit(CameraState.Phone)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error starting phone camera preview: ${e.message}")
             serviceScope.launch { _cameraStateFlow.emit(CameraState.Phone) }
         }
     }
 
     fun stopPreview() {
         runCatching { rtmpUSB?.stopPreview(uvcCamera) }
-        // Phone camera preview ni ham to'xtatish (faqat to'liq cleanup vaqtida)
-        // Oddiy stopStream() da bu chaqirilmaydi — preview davom etishi kerak
+        // Phone camera: only close the camera + GL preview when NOT actively streaming
+        // (e.g. app backgrounded — don't leave the camera light on). The RtmpCamera2
+        // instance and its prepared encoders are kept alive so a later startPreview() can
+        // reopen the camera cheaply, without calling prepareVideo()/prepareAudio() again.
+        if (uvcCamera == null && !isUsingPhoneCamera) {
+            runCatching { rtmpCamera2?.let { if (it.isOnPreview) it.stopPreview() } }
+        }
     }
 
     fun setView(view: OpenGlView) {
@@ -546,8 +722,17 @@ class StreamService : Service() {
                 runCatching { rtmpUSB?.stopPreview(uvcCamera) }
                 rtmpUSB = RtmpUSB(view, connectCheckerRtmp)
                 runCatching { rtmpUSB!!.startPreview(uvcCamera!!, cameraWidth, cameraHeight) }
+            } else if (rtmpCamera2 != null && !isUsingPhoneCamera) {
+                // View changed (e.g. Activity recreated) while NOT streaming — the existing
+                // RtmpCamera2 is bound to the OLD OpenGlView and can't be reused for a new
+                // one. Tear it down; the caller always calls startPreview() right after
+                // setView(), which will build a fresh instance for the new view.
+                // If a stream IS active, we deliberately leave it alone here — recreating
+                // this instance mid-stream is out of scope and riskier than doing nothing.
+                cleanupPhoneCamera()
             }
-            // Phone camera: startPreview() yoki LaunchedEffect tomonidan hal qilinadi
+            // Phone camera (no existing instance, or already handled above):
+            // the caller's follow-up startPreview() call resolves it.
         }
     }
 

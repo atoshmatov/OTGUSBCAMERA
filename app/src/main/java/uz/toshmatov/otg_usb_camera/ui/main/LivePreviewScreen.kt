@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NetworkWifi
@@ -282,6 +283,25 @@ fun LivePreviewScreen(
             }
 
             Spacer(modifier = Modifier.weight(1f))
+
+            // Front/back kamera almashtirish — faqat telefon kamerasi ishlatilayotganda
+            if (cameraState == CameraState.Phone) {
+                IconButton(
+                    onClick = { viewModel.switchPhoneCamera() },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x8C000000))
+                ) {
+                    Icon(
+                        Icons.Default.Cameraswitch,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            }
 
             // Settings
             IconButton(
