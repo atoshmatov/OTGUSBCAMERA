@@ -343,6 +343,20 @@ class StreamService : Service() {
         }
     }
 
+    // Camera2Base.prepareVideo(w, h, fps, bitrate, iFrameInterval, rotation)'s LAST int param
+    // is the sensor rotation used by VideoEncoder.prepareVideoEncoder() to decide whether the
+    // underlying MediaCodec's actual encoding format needs width/height swapped (rotation ==
+    // 90 || 270 -> swapped). It must reflect the device's real display rotation, never a
+    // hardcoded constant, otherwise the MediaCodec is configured with a landscape-shaped
+    // buffer while the GL layer renders/reports a portrait-shaped one (via startPreview()'s
+    // own — correct — CameraHelper.getCameraOrientation() call), producing a width/height
+    // mismatch that shows up as a horizontally-stretched preview/stream.
+    // Prefer the OpenGlView's own context (same context Camera2Base itself uses internally,
+    // via view.getContext()) over the bare Service context, since it is reliably attached to
+    // a window/display for CameraHelper.getCameraOrientation()'s rotation lookup.
+    private fun currentCameraRotation(): Int =
+        CameraHelper.getCameraOrientation(openGlView?.context ?: this)
+
     private fun cleanupPhoneCamera() {
         val cam2 = rtmpCamera2 ?: run {
             isUsingPhoneCamera = false
@@ -427,7 +441,7 @@ class StreamService : Service() {
                 if (!phoneCameraPrepared || preparedConfig?.let { encoderConfigMatches(it, config) } != true) {
                     val videoReady = camera2.prepareVideo(
                         config.videoWidth, config.videoHeight, config.fps,
-                        config.videoBitrateKbps * 1000, 2, 0
+                        config.videoBitrateKbps * 1000, 2, currentCameraRotation()
                     )
                     val audioReady = camera2.prepareAudio(
                         config.audioBitrateKbps * 1000, 44_100, true, false, false
@@ -498,7 +512,7 @@ class StreamService : Service() {
             config.fps,
             config.videoBitrateKbps * 1000,
             2,
-            0
+            currentCameraRotation()
         )
         val audioReady = camera2.prepareAudio(
             config.audioBitrateKbps * 1000,
@@ -731,7 +745,7 @@ class StreamService : Service() {
             if (!phoneCameraPrepared) {
                 val videoReady = camera2.prepareVideo(
                     lastConfig.videoWidth, lastConfig.videoHeight, lastConfig.fps,
-                    lastConfig.videoBitrateKbps * 1000, 2, 0
+                    lastConfig.videoBitrateKbps * 1000, 2, currentCameraRotation()
                 )
                 val audioReady = camera2.prepareAudio(
                     lastConfig.audioBitrateKbps * 1000, 44_100, true, false, false

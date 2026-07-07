@@ -1,5 +1,6 @@
 package uz.toshmatov.otg_usb_camera.ui.main
 
+import android.content.res.Configuration
 import android.view.SurfaceHolder
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -165,7 +167,11 @@ fun LivePreviewScreen(
     // qiymati o'zgarmasa ham (bir xil StreamConfig ishlatiladi), bu safety-net sifatida aspect
     // qayta hisoblanishini kafolatlaydi — agar kelajakda kutubxona ikki kamera uchun boshqacha
     // haqiqiy o'lcham qaytarsa, UI shu zahoti moslashadi.
-    val cameraAspect = remember(cameraState, mService, phoneCameraFacing) {
+    // Configuration.orientation — required for the Phone-camera invert check below (see comment
+    // there). Read via remember key so cameraAspect recomputes on rotation, matching the other
+    // remember keys already used for the same purpose.
+    val configurationOrientation = LocalConfiguration.current.orientation
+    val cameraAspect = remember(cameraState, mService, phoneCameraFacing, configurationOrientation) {
         when (cameraState) {
             CameraState.USB -> {
                 val w = mService?.cameraWidth ?: 1280
@@ -173,9 +179,31 @@ fun LivePreviewScreen(
                 if (h != 0) w.toFloat() / h.toFloat() else 4f / 3f
             }
             CameraState.Phone -> {
-                val w = mService?.phoneCameraVideoWidth ?: 1280
-                val h = mService?.phoneCameraVideoHeight ?: 720
-                if (h != 0) w.toFloat() / h.toFloat() else 16f / 9f
+                // StreamService.currentCameraRotation() passes the device's real display
+                // rotation (90/270 when the phone is held upright) into
+                // Camera2Base.prepareVideo(), which makes VideoEncoder.prepareVideoEncoder()
+                // swap the MediaCodec's actual encoding buffer to portrait internally. BUT
+                // Camera2Base.getStreamWidth()/getStreamHeight() (exposed here as
+                // phoneCameraVideoWidth/Height) always report the PRE-rotation encoder-config
+                // values (e.g. still 1280x720 landscape-shaped) regardless of that swap — so
+                // when the device is held in portrait or the encoder config is landscape-shaped,
+                // invert width/height here to match what the GL surface actually renders.
+                // Otherwise the portrait frame gets forced into a landscape-shaped Compose box
+                // and stretches — the same visual bug this rotation fix addresses upstream.
+                val encW = mService?.phoneCameraVideoWidth ?: 1280
+                val encH = mService?.phoneCameraVideoHeight ?: 720
+                if (encH != 0) {
+                    val isPortraitDevice =
+                        configurationOrientation == Configuration.ORIENTATION_PORTRAIT
+                    val landscapeShapedConfig = encW > encH
+                    if (isPortraitDevice && landscapeShapedConfig) {
+                        encH.toFloat() / encW.toFloat()
+                    } else {
+                        encW.toFloat() / encH.toFloat()
+                    }
+                } else {
+                    9f / 16f
+                }
             }
             CameraState.Disconnected -> 16f / 9f
         }
