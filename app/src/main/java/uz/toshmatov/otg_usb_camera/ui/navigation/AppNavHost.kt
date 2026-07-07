@@ -70,6 +70,27 @@ fun AppNavHost(
                 }
             }
 
+            // USB yo'q bo'lsa cheksiz "Kutilmoqda..." holatida qolib ketmaslik uchun —
+            // qisqa kutishdan keyin avtomatik standart (BACK, StreamSettings.preferredFacing
+            // default = 1) telefon kamerasi bilan LivePreview'ga o'tamiz. "Qo'lda davom etish"
+            // tugmasi (CameraSelectScreen) hali ham mavjud — foydalanuvchi front/back tanlashni
+            // xohlasa undan yoki keyinroq LivePreviewScreen'dagi Cameraswitch tugmasidan
+            // foydalanishi mumkin, lekin bu endi MAJBURIY emas.
+            //
+            // Race'ga qarshi himoya: bu effekt faqat delay tugagach hali ham `usbDetected == false`
+            // bo'lsa navigatsiya qiladi — agar shu 1.8s ichida USB ulansa, yuqoridagi
+            // LaunchedEffect(usbDetected) allaqachon navigate qilib, popUpTo(inclusive=true)
+            // orqali Splash composable'ni butunlay yo'q qiladi — demak shu effekt ham
+            // (composable scope bilan birga) bekor qilinadi va hech qachon ishga tushmaydi.
+            LaunchedEffect(Unit) {
+                delay(1800)
+                if (!usbDetected) {
+                    navController.navigate(Screen.LivePreview.route) {
+                        popUpTo(Screen.Splash.route) { inclusive = true }
+                    }
+                }
+            }
+
             SplashScreen(
                 usbDetected = usbDetected,
                 onContinue = {

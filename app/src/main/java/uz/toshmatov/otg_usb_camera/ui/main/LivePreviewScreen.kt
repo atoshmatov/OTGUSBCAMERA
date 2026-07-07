@@ -90,6 +90,7 @@ fun LivePreviewScreen(
     val cameraState by viewModel.cameraState.collectAsStateWithLifecycle()
     val rtmpUrl by viewModel.rtmpUrl.collectAsStateWithLifecycle()
     val snapshotState by viewModel.snapshotState.collectAsStateWithLifecycle()
+    val phoneCameraFacing by viewModel.phoneCameraFacing.collectAsStateWithLifecycle()
 
     var openGlViewRef by remember { mutableStateOf<OpenGlView?>(null) }
 
@@ -156,15 +157,27 @@ fun LivePreviewScreen(
     // Rang HAR DOIM qizil
     val innerColor = OtgAccent
 
-    // Kamera aspect ratio — USB camera o'z o'lchamini beradi, phone uchun 16:9
-    val cameraAspect = remember(cameraState, mService) {
-        when {
-            cameraState == CameraState.USB -> {
+    // Kamera aspect ratio — har ikkala holat ham HAQIQIY kamera/kodlangan o'lchamdan olinadi
+    // (avval Phone uchun 16:9 hardcode qilingan edi — bu StreamSettings'da tanlangan
+    // videoWidth/videoHeight (masalan 640x480 = 4:3) bilan mos kelmasa, tasvir siqilib/
+    // cho'zilib ko'rinardi — "tabbak" effekt). phoneCameraFacing ham remember kaliti sifatida
+    // qo'shilgan: front/back almashtirilganda StreamService.phoneCameraVideoWidth/Height
+    // qiymati o'zgarmasa ham (bir xil StreamConfig ishlatiladi), bu safety-net sifatida aspect
+    // qayta hisoblanishini kafolatlaydi — agar kelajakda kutubxona ikki kamera uchun boshqacha
+    // haqiqiy o'lcham qaytarsa, UI shu zahoti moslashadi.
+    val cameraAspect = remember(cameraState, mService, phoneCameraFacing) {
+        when (cameraState) {
+            CameraState.USB -> {
                 val w = mService?.cameraWidth ?: 1280
                 val h = mService?.cameraHeight ?: 960
                 if (h != 0) w.toFloat() / h.toFloat() else 4f / 3f
             }
-            else -> 16f / 9f
+            CameraState.Phone -> {
+                val w = mService?.phoneCameraVideoWidth ?: 1280
+                val h = mService?.phoneCameraVideoHeight ?: 720
+                if (h != 0) w.toFloat() / h.toFloat() else 16f / 9f
+            }
+            CameraState.Disconnected -> 16f / 9f
         }
     }
 

@@ -62,10 +62,33 @@ class StreamService : Service() {
     private var phoneCameraPrepared = false
     private var preparedConfig: StreamConfig? = null
 
+    // Restart-loop guard for phone-camera preview errors — see handlePhoneCameraPreviewFailure().
+    private var phoneCameraRestartAttempts = 0
+    private var lastPhoneCameraRestartAtMs = 0L
+
     var cameraWidth = 1280
     var cameraHeight = 960
 
     private var lastConfig: StreamConfig = StreamConfig()
+
+    // Public read access to the phone-camera's actual prepared resolution, used by the UI to
+    // compute the correct aspect ratio for CameraState.Phone (previously hardcoded to 16:9,
+    // which didn't match the resolution actually configured via StreamSettings, causing a
+    // stretched/squeezed "tabbak" preview whenever the user picked e.g. a 4:3 resolution).
+    // Camera2Base.getStreamWidth()/getStreamHeight() report the VideoEncoder's actual
+    // configured size — more reliable than lastConfig alone since it reflects what the
+    // library actually prepared, not just what was requested. Falls back to lastConfig (the
+    // requested StreamSettings resolution) before the encoder has been prepared yet (e.g. the
+    // very first composition before startPreview() runs).
+    val phoneCameraVideoWidth: Int
+        get() = rtmpCamera2
+            ?.let { cam -> runCatching { cam.streamWidth }.getOrNull()?.takeIf { it > 0 } }
+            ?: lastConfig.videoWidth
+
+    val phoneCameraVideoHeight: Int
+        get() = rtmpCamera2
+            ?.let { cam -> runCatching { cam.streamHeight }.getOrNull()?.takeIf { it > 0 } }
+            ?: lastConfig.videoHeight
 
     private val _isStreamingFlow = MutableStateFlow(false)
     val isStreamingFlow = _isStreamingFlow.asStateFlow()
@@ -517,6 +540,7 @@ class StreamService : Service() {
         isUsingPhoneCamera = true
         showNotification("Phone Camera Streaming")
         Log.d(TAG, "Phone camera stream started (full rebuild)")
+        resetPhoneCameraRestartGuard()
         serviceScope.launch { _phoneCameraFacingFlow.emit(if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1) }
         return true
     }
@@ -533,6 +557,7 @@ class StreamService : Service() {
             camera2.switchCamera()
             val newFacing = if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1
             lastConfig = lastConfig.copy(preferredFacing = newFacing)
+            resetPhoneCameraRestartGuard()
             serviceScope.launch { _phoneCameraFacingFlow.emit(newFacing) }
         } catch (e: Exception) {
             Log.e(TAG, "switchCamera failed: ${e.message}")
@@ -542,6 +567,7 @@ class StreamService : Service() {
     private val phoneCameraConnectChecker = object : ConnectCheckerRtmp {
         override fun onConnectionSuccessRtmp() {
             showNotification("Phone camera connected")
+            resetPhoneCameraRestartGuard()
             serviceScope.launch { _isStreamingFlow.emit(true) }
         }
 
@@ -556,16 +582,19 @@ class StreamService : Service() {
         // stopPreview()+sleep+stopStream() teardown used everywhere else in this file, then
         // we restore a plain (stream-less) preview so the user isn't left on a black screen
         // after a failed/dropped connection.
+        //
+        // IMPORTANT: this checker instance is passed into RtmpCamera2's constructor
+        // (see startPhoneCameraPreview()/startPhoneCameraStreamFullRebuild()), so these
+        // callbacks can in principle fire even while only a plain preview is running (no RTMP
+        // stream active yet), not just during an active stream. If the underlying cause is
+        // persistent (camera permanently busy, hardware fault, etc.), calling startPreview()
+        // again unconditionally after every callback would open/close the camera + GL thread
+        // forever — visible to the user as constant flicker/auto-restart. All three delegate
+        // to handlePhoneCameraPreviewFailure(), which caps consecutive retries.
         override fun onConnectionFailedRtmp(reason: String) {
             Log.e(TAG, "Phone camera connection failed: $reason")
             showNotification("Phone camera failed: $reason")
-            cleanupPhoneCamera()
-            serviceScope.launch {
-                _isStreamingFlow.emit(false)
-                _cameraStateFlow.emit(CameraState.Phone)
-                delay(300.milliseconds)
-                startPreview()
-            }
+            handlePhoneCameraPreviewFailure(reason)
         }
 
         override fun onConnectionStartedRtmp(rtmpUrl: String) = showNotification("Phone camera connecting...")
@@ -573,27 +602,63 @@ class StreamService : Service() {
 
         override fun onDisconnectRtmp() {
             showNotification("Phone camera disconnected")
-            cleanupPhoneCamera()
-            serviceScope.launch {
-                _isStreamingFlow.emit(false)
-                _cameraStateFlow.emit(CameraState.Phone)
-                delay(300.milliseconds)
-                startPreview()
-            }
+            handlePhoneCameraPreviewFailure("disconnect")
         }
 
         override fun onAuthErrorRtmp() {
             showNotification("Phone camera auth error")
-            cleanupPhoneCamera()
-            serviceScope.launch {
-                _isStreamingFlow.emit(false)
-                _cameraStateFlow.emit(CameraState.Phone)
-                delay(300.milliseconds)
-                startPreview()
-            }
+            handlePhoneCameraPreviewFailure("auth error")
         }
 
         override fun onAuthSuccessRtmp() = showNotification("Phone camera auth success")
+    }
+
+    /**
+     * Guards against an infinite restart loop when the phone-camera preview/stream keeps
+     * failing. Tears down the (possibly half-broken) RtmpCamera2 instance via
+     * cleanupPhoneCamera() — same guarded stopPreview()+sleep+stopStream() teardown used
+     * everywhere else in this file — then either schedules a fresh startPreview() or, if
+     * failures keep repeating in a short window, gives up and surfaces
+     * CameraState.Disconnected so the UI shows a clear state instead of a silently
+     * flickering camera.
+     *
+     * Rolling window: if the previous failure was more than PHONE_PREVIEW_RESTART_WINDOW_MS
+     * ago, this is treated as a fresh incident (counter resets to 1) rather than a continuation
+     * of an old one — e.g. the user unplugged/replugged USB hours apart shouldn't inherit an
+     * old failure count.
+     */
+    private fun handlePhoneCameraPreviewFailure(reason: String) {
+        cleanupPhoneCamera()
+
+        val now = System.currentTimeMillis()
+        if (now - lastPhoneCameraRestartAtMs > PHONE_PREVIEW_RESTART_WINDOW_MS) {
+            phoneCameraRestartAttempts = 0
+        }
+        lastPhoneCameraRestartAtMs = now
+        phoneCameraRestartAttempts++
+
+        serviceScope.launch {
+            _isStreamingFlow.emit(false)
+            if (phoneCameraRestartAttempts > MAX_PHONE_PREVIEW_RESTART_ATTEMPTS) {
+                Log.e(
+                    TAG,
+                    "Phone camera preview failed $phoneCameraRestartAttempts times in a row " +
+                        "(last reason: $reason) — stopping auto-restart to avoid an infinite loop"
+                )
+                _cameraStateFlow.emit(CameraState.Disconnected)
+                return@launch
+            }
+            _cameraStateFlow.emit(CameraState.Phone)
+            delay(300.milliseconds)
+            startPreview()
+        }
+    }
+
+    // Called after any confirmed-healthy phone-camera transition (successful preview start,
+    // successful stream connection, successful camera switch) so an old, unrelated failure
+    // streak never blocks a legitimate future retry.
+    private fun resetPhoneCameraRestartGuard() {
+        phoneCameraRestartAttempts = 0
     }
 
     fun stopStream(force: Boolean = false) {
@@ -691,6 +756,7 @@ class StreamService : Service() {
                 }
             }
 
+            resetPhoneCameraRestartGuard()
             serviceScope.launch {
                 _phoneCameraFacingFlow.emit(if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1)
                 _cameraStateFlow.emit(CameraState.Phone)
@@ -827,5 +893,10 @@ class StreamService : Service() {
         private const val TAG = "StreamService -->"
         private const val CHANNEL_ID = "rtpStreamChannel"
         private const val NOTIFY_ID = 123456
+
+        // See handlePhoneCameraPreviewFailure(): after this many consecutive phone-camera
+        // preview/stream failures within PHONE_PREVIEW_RESTART_WINDOW_MS, auto-restart stops.
+        private const val MAX_PHONE_PREVIEW_RESTART_ATTEMPTS = 3
+        private const val PHONE_PREVIEW_RESTART_WINDOW_MS = 10_000L
     }
 }
