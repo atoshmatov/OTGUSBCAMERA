@@ -32,6 +32,7 @@ import uz.toshmatov.strem_lib.StreamService
 @Composable
 fun AppNavHost(
     mService: StreamService?,
+    viewModel: MainViewModel,
     onStartService: () -> Unit = {}
 ) {
     val navController = rememberNavController()
@@ -122,6 +123,7 @@ fun AppNavHost(
             }
             LivePreviewScreen(
                 mService = mService,
+                viewModel = viewModel,
                 onOpenSettings = { navController.navigate(Screen.Settings.route) },
                 onOpenStreamSettings = { navController.navigate(Screen.StreamSettings.route) },
                 onOpenPlayer = { navController.navigate(Screen.StreamPlayer.route) }
@@ -129,6 +131,7 @@ fun AppNavHost(
         }
         composable(Screen.StreamSettings.route) {
             StreamSettingsScreen(
+                viewModel = viewModel,
                 onBack = { navController.popBackStack() },
             )
         }

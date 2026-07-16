@@ -69,7 +69,6 @@ import androidx.lifecycle.lifecycleScope
 import com.pedro.rtplibrary.view.OpenGlView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.koin.androidx.compose.koinViewModel
 import uz.toshmatov.otg_usb_camera.ui.theme.OtgAccent
 import uz.toshmatov.otg_usb_camera.ui.theme.OtgGood
 import uz.toshmatov.otg_usb_camera.ui.theme.OtgHairline
@@ -82,11 +81,11 @@ import uz.toshmatov.strem_lib.StreamService
 @Composable
 fun LivePreviewScreen(
     mService: StreamService?,
+    viewModel: MainViewModel,
     onOpenSettings: () -> Unit,
     onOpenStreamSettings: () -> Unit,
     onOpenPlayer: () -> Unit
 ) {
-    val viewModel = koinViewModel<MainViewModel>()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val isStreaming by viewModel.isStreaming.collectAsStateWithLifecycle()

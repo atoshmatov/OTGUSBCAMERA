@@ -37,7 +37,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import org.koin.androidx.compose.koinViewModel
 import uz.toshmatov.otg_usb_camera.ui.main.component.OtgInfoRow
 import uz.toshmatov.otg_usb_camera.ui.main.component.OtgPickerRow
 import uz.toshmatov.otg_usb_camera.ui.main.component.OtgSection
@@ -52,9 +51,9 @@ import uz.toshmatov.strem_lib.CameraState
 
 @Composable
 fun StreamSettingsScreen(
+    viewModel: MainViewModel,
     onBack: () -> Unit,
 ) {
-    val viewModel = koinViewModel<MainViewModel>()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val cameraState by viewModel.cameraState.collectAsStateWithLifecycle()
     var draft by remember(settings) { mutableStateOf(settings) }

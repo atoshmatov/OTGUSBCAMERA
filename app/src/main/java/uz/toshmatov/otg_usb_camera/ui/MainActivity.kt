@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
             OTGUSBCAMERATheme {
                 AppNavHost(
                     mService = mService,
+                    viewModel = viewModel,
                     onStartService = {
                         if (hasPermissions && !isServiceBound) startAndBindService()
                     }
