@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +97,29 @@ fun LivePreviewScreen(
     val phoneCameraFacing by viewModel.phoneCameraFacing.collectAsStateWithLifecycle()
 
     var openGlViewRef by remember { mutableStateOf<OpenGlView?>(null) }
+
+    // ── mService uchun "har doim eng so'nggi qiymatni ko'rsatuvchi" State ──────
+    // BUG (real qurilmada tasdiqlangan, Samsung Galaxy A16 logcat: kamera 18:11:31'da
+    // ochiladi va 18:12'gacha — Home tugmasi bosilib qaytilgandan keyin ham — hech qachon
+    // CAMERA_STATE_CLOSED holatiga qaytmaydi, ya'ni hech qachon qayta ochilmaydi ham;
+    // shu bilan birga tizim SurfaceView Surface'ini backgroundda albatta yo'q qiladi:
+    // "BufferQueue has been abandoned" xatosi va keyin yangi surfaceCreated chaqiruvi
+    // logcat'da aniq ko'rinadi):
+    // Pastdagi AndroidView `factory` lambda faqat BIR MARTA chaqiriladi (AndroidView shunday
+    // ishlaydi — keyingi recompositionlarda yangi `factory` lambda e'tiborga olinmaydi).
+    // Xuddi shunday, quyidagi DisposableEffect(lifecycleOwner) ham faqat BIR MARTA ishga
+    // tushadi, chunki uning kaliti (lifecycleOwner) hech qachon o'zgarmaydi. Demak ikkala
+    // joydagi ichki closure'lar (SurfaceHolder.Callback va LifecycleEventObserver) `mService`
+    // parametrining ANA O'SHA BIRINCHI compositiondagi qiymatini abadiy "muzlatib" ushlab
+    // qoladi — agar birinchi composition paytida servis hali ulanmagan bo'lsa (odatiy holat,
+    // chunki bind faqat shu ekranga kirilgach LaunchedEffect(Unit){onStartService()} orqali
+    // boshlanadi), bu qiymat NULL bo'lib qoladi. Natijada surfaceCreated/surfaceDestroyed va
+    // ON_PAUSE/ON_RESUME callback'lari servis allaqachon ulangan bo'lsa ham doim
+    // `mService?.xxx()` = no-op bo'lib ishlaydi — kamera va GL preview background'dan
+    // qaytganda hech qachon qayta ulanmaydi, natija: qora ekran.
+    // rememberUpdatedState — closure qayta yaratilmasa ham, `.value` orqali har doim ENG
+    // SO'NGGI mService qiymatini o'qishni ta'minlaydi (standart Compose patterni).
+    val currentService = rememberUpdatedState(mService)
 
     // ── Service ulanishi bilanoq view'ni qayta ulash ─────────────
     // surfaceCreated vaqtida mService null bo'lishi mumkin,
@@ -227,12 +251,12 @@ fun LivePreviewScreen(
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(h: SurfaceHolder) {
                                 lifecycleOwner.lifecycleScope.launch {
-                                    mService?.setView(this@apply)
-                                    mService?.startPreview()
+                                    currentService.value?.setView(this@apply)
+                                    currentService.value?.startPreview()
                                 }
                             }
                             override fun surfaceDestroyed(h: SurfaceHolder) {
-                                lifecycleOwner.lifecycleScope.launch { mService?.clearView() }
+                                lifecycleOwner.lifecycleScope.launch { currentService.value?.clearView() }
                             }
                             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
                         })
@@ -545,8 +569,8 @@ fun LivePreviewScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     lifecycleOwner.lifecycleScope.launch {
                         openGlViewRef?.let { view ->
-                            mService?.setView(view)
-                            mService?.startPreview()
+                            currentService.value?.setView(view)
+                            currentService.value?.startPreview()
                         }
                     }
                 }
@@ -554,8 +578,8 @@ fun LivePreviewScreen(
                     // Streaming davom etayotgan bo'lsa preview to'xtatilmaydi —
                     // background'da ham stream uzilmasin
                     lifecycleOwner.lifecycleScope.launch {
-                        if (mService?.isStreaming != true) {
-                            mService?.stopPreview()
+                        if (currentService.value?.isStreaming != true) {
+                            currentService.value?.stopPreview()
                         }
                     }
                 }
