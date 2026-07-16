@@ -416,7 +416,7 @@ class StreamService : Service() {
                 } else false
             } ?: false
         } catch (e: Exception) {
-            Log.e(TAG, "Error starting USB stream: ${e.message}")
+            Log.e(TAG, "Error starting USB stream: ${e.message}", e)
             serviceScope.launch { _isStreamingFlow.emit(false) }
             false
         }
@@ -433,26 +433,26 @@ class StreamService : Service() {
     private fun startPhoneCameraStream(endpoint: String, config: StreamConfig): Boolean {
         val camera2 = rtmpCamera2
         return try {
-            if (camera2 != null && camera2.isOnPreview) {
+            if (camera2 != null && camera2.isOnPreview && phoneCameraPrepared &&
+                preparedConfig?.let { encoderConfigMatches(it, config) } == true
+            ) {
                 // Fast path: preview (camera + GL thread) is already running from
-                // startPreview(). Reuse it — only (re)prepare the encoder if needed, then
-                // call startStream(). This never calls stopPreview()/startPreview() again,
-                // so there is no second GL thread and no EGL_BAD_ACCESS race.
-                if (!phoneCameraPrepared || preparedConfig?.let { encoderConfigMatches(it, config) } != true) {
-                    val videoReady = camera2.prepareVideo(
-                        config.videoWidth, config.videoHeight, config.fps,
-                        config.videoBitrateKbps * 1000, 2, currentCameraRotation()
-                    )
-                    val audioReady = camera2.prepareAudio(
-                        config.audioBitrateKbps * 1000, 44_100, true, false, false
-                    )
-                    phoneCameraPrepared = videoReady && audioReady
-                    preparedConfig = config
-                    if (!phoneCameraPrepared) {
-                        Log.e(TAG, "Phone camera re-prepare failed: video=$videoReady audio=$audioReady")
-                        return false
-                    }
-                }
+                // startPreview() AND was prepared with this exact encoder config, so no
+                // prepareVideo()/prepareAudio() call is needed here at all. This is the
+                // ONLY safe way to "reuse" a running preview: Camera2Base.prepareVideo()
+                // (decompiled rtplibrary-2.2.4 bytecode, Camera2Base.class) internally
+                // calls its OWN stopPreview() whenever the requested width/height/fps/
+                // rotation differ from what's already running — with NO synchronization
+                // delay before returning, unlike every other stopPreview() call in this
+                // file (see cleanupPhoneCamera()/startPhoneCameraStreamFullRebuild(),
+                // which always insert Thread.sleep(100-150ms) before touching the camera
+                // session again specifically to avoid the GL thread still calling
+                // updateTexImage() on a just-closed surface -> EGL_BAD_ACCESS -> native
+                // abort). Calling prepareVideo() here with a mismatched config used to
+                // silently trigger that same unguarded internal stopPreview() right
+                // before startStream() — i.e. exactly the race this file otherwise goes
+                // out of its way to prevent. If the config doesn't match, fall through to
+                // the guarded full-rebuild path below instead of re-preparing in place.
                 camera2.startStream(endpoint)
                 isUsingPhoneCamera = true
                 showNotification("Phone Camera Streaming")
@@ -462,7 +462,7 @@ class StreamService : Service() {
                 startPhoneCameraStreamFullRebuild(endpoint, config)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error starting phone camera stream: ${e.message}")
+            Log.e(TAG, "Error starting phone camera stream: ${e.message}", e)
             rtmpCamera2 = null
             phoneCameraPrepared = false
             preparedConfig = null
