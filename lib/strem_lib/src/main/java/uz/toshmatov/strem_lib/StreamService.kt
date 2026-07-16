@@ -66,6 +66,18 @@ class StreamService : Service() {
     private var phoneCameraRestartAttempts = 0
     private var lastPhoneCameraRestartAtMs = 0L
 
+    // True when the phone-camera RTMP stream was actively LIVE at the moment the OpenGlView's
+    // surface was lost (see clearView()). Camera2Base has no replaceView() for the phone camera
+    // (unlike RtmpUSB), so losing the surface — e.g. the screen turning off/locking while
+    // streaming, which is the normal way a handheld/mounted phone behaves after a few seconds
+    // without a touch — forces a full teardown via cleanupPhoneCamera() to avoid a GL crash.
+    // Previously, when the surface came back (screen on again), only startPreview() re-ran —
+    // the RTMP publish itself was silently NOT resumed, so the user saw the live preview
+    // "come back" a while later while actually no longer being on air, with no obvious
+    // indication anything had stopped. startPhoneCameraPreview() consults this flag to also
+    // resume the actual stream (not just the local preview) once the surface returns.
+    private var resumePhoneStreamOnSurfaceReturn = false
+
     var cameraWidth = 1280
     var cameraHeight = 960
 
@@ -683,7 +695,11 @@ class StreamService : Service() {
     }
 
     fun stopStream(force: Boolean = false) {
-        if (force) endpoint = null
+        if (force) {
+            endpoint = null
+            // User/system explicitly stopped — don't let a later surface-return auto-resume it.
+            resumePhoneStreamOnSurfaceReturn = false
+        }
         try {
             if (isUsingPhoneCamera) {
                 rtmpCamera2?.let { cam ->
@@ -782,8 +798,22 @@ class StreamService : Service() {
                 _phoneCameraFacingFlow.emit(if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1)
                 _cameraStateFlow.emit(CameraState.Phone)
             }
+
+            // We were actually LIVE when the surface got torn down (see clearView()) — resume
+            // the real RTMP publish now that preview is back up, not just the local preview.
+            // Fast path in startPhoneCameraStream() applies here: preview is on, prepared with
+            // the same lastConfig we just used above, so this reuses the running camera/GL
+            // thread and only reopens the RTMP connection — no second camera restart.
+            if (resumePhoneStreamOnSurfaceReturn) {
+                resumePhoneStreamOnSurfaceReturn = false
+                endpoint?.let { url ->
+                    Log.d(TAG, "startPhoneCameraPreview: surface returned while previously live — resuming stream")
+                    startPhoneCameraStream(url, lastConfig)
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error starting phone camera preview: ${e.message}")
+            resumePhoneStreamOnSurfaceReturn = false
             serviceScope.launch { _cameraStateFlow.emit(CameraState.Phone) }
         }
     }
@@ -838,6 +868,10 @@ class StreamService : Service() {
         } else {
             // Phone camera: Camera2Base replaceView yo'q → surface yo'q bo'lsa GL crash + audio abort.
             // Surface yo'qoldi → streamni to'xtatish xavfsizroq.
+            // Capture BEFORE cleanupPhoneCamera() (which nulls rtmpCamera2) whether we were
+            // actually live, so startPhoneCameraPreview() can resume the real stream — not
+            // just the preview — once the surface comes back.
+            resumePhoneStreamOnSurfaceReturn = isUsingPhoneCamera && rtmpCamera2?.isStreaming == true
             cleanupPhoneCamera()
             Log.d(TAG, "clearView: phone camera stopped (surface destroyed)")
         }

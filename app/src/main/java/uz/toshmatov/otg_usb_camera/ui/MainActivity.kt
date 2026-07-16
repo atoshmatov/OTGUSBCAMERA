@@ -102,6 +102,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // Live-streaming screen: the phone is typically mounted/handheld and not touched for
+        // long stretches while ON AIR. Without this, the standard screen-lock timeout (as low
+        // as a few seconds after the last touch on some OEM configs) turns the display off,
+        // which destroys the OpenGlView's Surface. StreamService.clearView() must then tear
+        // down the phone camera entirely (Camera2Base has no replaceView() for it), and only
+        // the local preview — not the actual RTMP publish — auto-resumes when the screen comes
+        // back. That is exactly the "switches camera, then a while later it reopens [but is no
+        // longer live]" symptom: the camera switch was just the user's last touch before the
+        // screen went idle, not the actual cause. Keeping the screen on for the whole activity
+        // lifetime removes the underlying trigger.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         hasPermissions = hasAllPermissions()
         if (!hasPermissions) requestAllPermissions()
 
