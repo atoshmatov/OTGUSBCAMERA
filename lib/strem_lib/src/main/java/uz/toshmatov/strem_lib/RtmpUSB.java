@@ -3,10 +3,9 @@ package uz.toshmatov.strem_lib;
 import android.content.Context;
 import android.media.MediaCodec;
 
+import com.pedro.common.ConnectChecker;
 import com.pedro.rtmp.rtmp.RtmpClient;
-import com.pedro.rtmp.utils.ConnectCheckerRtmp;
-import com.pedro.rtplibrary.view.LightOpenGlView;
-import com.pedro.rtplibrary.view.OpenGlView;
+import com.pedro.library.view.OpenGlView;
 
 import java.nio.ByteBuffer;
 
@@ -14,17 +13,12 @@ public class RtmpUSB extends USBBase {
 
     private final RtmpClient rtmpClient;
 
-    public RtmpUSB(OpenGlView openGlView, ConnectCheckerRtmp connectChecker) {
+    public RtmpUSB(OpenGlView openGlView, ConnectChecker connectChecker) {
         super(openGlView);
         rtmpClient = new RtmpClient(connectChecker);
     }
 
-    public RtmpUSB(LightOpenGlView lightOpenGlView, ConnectCheckerRtmp connectChecker) {
-        super(lightOpenGlView);
-        rtmpClient = new RtmpClient(connectChecker);
-    }
-
-    public RtmpUSB(Context context, ConnectCheckerRtmp connectChecker) {
+    public RtmpUSB(Context context, ConnectChecker connectChecker) {
         super(context);
         rtmpClient = new RtmpClient(connectChecker);
     }
@@ -60,7 +54,7 @@ public class RtmpUSB extends USBBase {
     }
 
     @Override
-    protected void onSpsPpsVpsRtp(ByteBuffer sps, ByteBuffer pps, ByteBuffer vps) {
+    protected void onVideoInfoRtp(ByteBuffer sps, ByteBuffer pps, ByteBuffer vps) {
         rtmpClient.setVideoInfo(sps, pps, vps);
     }
 

@@ -1,6 +1,6 @@
 [versions]
 agp = "8.11.1"
-kotlin = "2.0.21"
+kotlin = "2.3.21"
 coreKtx = "1.17.0"
 junit = "4.13.2"
 junitVersion = "1.1.5"
@@ -14,7 +14,7 @@ material = "1.10.0"
 accompanist-permissions = "0.37.3"
 # koin-version
 koin = "4.0.0"
-rtplibrary = "2.2.4"
+rootencoder = "2.7.5"
 navigation-compose = "2.8.9"
 media3 = "1.5.1"
 camerax = "1.4.2"
@@ -46,7 +46,7 @@ koin-android-workmanager = { group = "io.insert-koin", name = "koin-androidx-wor
 koin-androidx-compose = { group = "io.insert-koin", name = "koin-androidx-compose", version.ref = "koin" }
 koin-android = { group = "io.insert-koin", name = "koin-android", version.ref = "koin" }
 koin-core = { group = "io.insert-koin", name = "koin-core", version.ref = "koin" }
-rtplibrary = { module = "com.github.pedroSG94.rtmp-rtsp-stream-client-java:rtplibrary", version.ref = "rtplibrary" }
+rootencoder = { module = "com.github.pedroSG94.RootEncoder:library", version.ref = "rootencoder" }
 navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigation-compose" }
 media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
 media3-exoplayer-rtsp = { group = "androidx.media3", name = "media3-exoplayer-rtsp", version.ref = "media3" }

@@ -7,25 +7,23 @@ import android.media.MediaMuxer
 import android.util.Log
 import com.pedro.encoder.Frame
 import com.pedro.encoder.audio.AudioEncoder
-import com.pedro.encoder.audio.GetAacData
+import com.pedro.encoder.audio.GetAudioData
 import com.pedro.encoder.input.audio.GetMicrophoneData
 import com.pedro.encoder.input.audio.MicrophoneManager
 import com.pedro.encoder.input.audio.MicrophoneManagerManual
-import com.pedro.encoder.input.audio.MicrophoneMode
 import com.pedro.encoder.input.video.GetCameraData
 import com.pedro.encoder.utils.CodecUtil
 import com.pedro.encoder.video.FormatVideoEncoder
 import com.pedro.encoder.video.GetVideoData
 import com.pedro.encoder.video.VideoEncoder
-import com.pedro.rtplibrary.view.GlInterface
-import com.pedro.rtplibrary.view.LightOpenGlView
-import com.pedro.rtplibrary.view.OffScreenGlThread
-import com.pedro.rtplibrary.view.OpenGlView
+import com.pedro.library.view.GlInterface
+import com.pedro.library.view.GlStreamInterface
+import com.pedro.library.view.OpenGlView
 import com.serenegiant.usb.UVCCamera
 import java.io.IOException
 import java.nio.ByteBuffer
 
-abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicrophoneData {
+abstract class USBBaseNew : GetAudioData, GetCameraData, GetVideoData, GetMicrophoneData {
 
     companion object {
         private const val TAG = "Camera1Base"
@@ -52,25 +50,28 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
 
     constructor(openGlView: OpenGlView) {
         context = openGlView.context
-        glInterface = openGlView.apply { init() }
+        glInterface = openGlView
         init()
     }
 
-    constructor(lightOpenGlView: LightOpenGlView) {
-        context = lightOpenGlView.context
-        glInterface = lightOpenGlView.apply { init() }
-        init()
-    }
-
+    // RootEncoder 2.7.5 removed LightOpenGlView entirely — GlStreamInterface (used below for the
+    // headless/background constructor) now covers what it used to provide, and GlInterface no
+    // longer exposes an init() method: Camera2Base's own constructors (decompiled 2.7.5 source)
+    // just assign glInterface directly with no init() call, so we mirror that here.
     constructor(context: Context) {
         this.context = context
-        glInterface = OffScreenGlThread(context).apply { init() }
+        glInterface = GlStreamInterface(context)
         init()
     }
 
+    // RootEncoder 2.7.5 dropped the old MicrophoneMode(SYNC/ASYNC/BUFFER) enum from
+    // com.pedro.encoder.input.audio — only the manual/sync flavor was ever used here,
+    // so it's inlined directly.
     private fun init() {
         videoEncoder = VideoEncoder(this)
-        setMicrophoneMode(MicrophoneMode.SYNC)
+        microphoneManager = MicrophoneManagerManual()
+        audioEncoder = AudioEncoder(this)
+        audioEncoder.setGetFrame((microphoneManager as MicrophoneManagerManual).getGetFrame())
     }
 
     abstract fun setAuthorization(user: String, password: String)
@@ -119,19 +120,17 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
     ): Boolean {
         microphoneManager.createMicrophone(sampleRate, isStereo, echoCanceler, noiseSuppressor)
         prepareAudioRtp(isStereo, sampleRate)
-        return audioEncoder.prepareAudioEncoder(
-            bitrate,
-            sampleRate,
-            isStereo,
-            microphoneManager.maxInputSize
-        )
+        // RootEncoder 2.7.5: AudioEncoder.prepareAudioEncoder() dropped the maxInputSize param
+        // (MicrophoneManager.maxInputSize no longer exists either).
+        return audioEncoder.prepareAudioEncoder(bitrate, sampleRate, isStereo)
     }
 
     fun prepareAudio(): Boolean = prepareAudio(64 * 1024, 32000, true, false, false)
 
-    fun setForce(forceVideo: CodecUtil.Force, forceAudio: CodecUtil.Force) {
-        videoEncoder.setForce(forceVideo)
-        audioEncoder.setForce(forceAudio)
+    // RootEncoder 2.7.5 renamed BaseEncoder.setForce(CodecUtil.Force) -> forceCodecType(CodecUtil.CodecType)
+    fun setForce(forceVideo: CodecUtil.CodecType, forceAudio: CodecUtil.CodecType) {
+        videoEncoder.forceCodecType(forceVideo)
+        audioEncoder.forceCodecType(forceAudio)
     }
 
     @Throws(IOException::class)
@@ -161,7 +160,7 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
     }
 
     fun startPreview(uvcCamera: UVCCamera?, width: Int, height: Int) {
-        if (!isStreaming() && !onPreview && glInterface !is OffScreenGlThread) {
+        if (!isStreaming() && !onPreview && glInterface !is GlStreamInterface) {
             glInterface?.apply {
                 setEncoderSize(width, height)
                 setRotation(0)
@@ -176,7 +175,7 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
     }
 
     fun stopPreview(uvcCamera: UVCCamera?) {
-        if (!isStreaming() && onPreview && glInterface !is OffScreenGlThread) {
+        if (!isStreaming() && onPreview && glInterface !is GlStreamInterface) {
             glInterface?.stop()
             uvcCamera?.stopPreview()
             onPreview = false
@@ -233,7 +232,7 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
             microphoneManager.stop()
             glInterface?.apply {
                 removeMediaCodecSurface()
-                if (this is OffScreenGlThread) {
+                if (this is GlStreamInterface) {
                     stop()
                     uvcCamera?.stopPreview()
                 }
@@ -264,22 +263,20 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
     fun isRecording(): Boolean = recording
 
     protected abstract fun getAacDataRtp(aacBuffer: ByteBuffer, info: MediaCodec.BufferInfo)
-    override fun getAacData(aacBuffer: ByteBuffer, info: MediaCodec.BufferInfo) {
+    override fun getAudioData(aacBuffer: ByteBuffer, info: MediaCodec.BufferInfo) {
         if (recording && canRecord) {
             mediaMuxer?.writeSampleData(audioTrack, aacBuffer, info)
         }
         if (streaming) getAacDataRtp(aacBuffer, info)
     }
 
-    protected abstract fun onSpsPpsVpsRtp(sps: ByteBuffer, pps: ByteBuffer, vps: ByteBuffer)
+    protected abstract fun onVideoInfoRtp(sps: ByteBuffer, pps: ByteBuffer?, vps: ByteBuffer?)
 
-    /*override fun onSpsPpsVps(sps: ByteBuffer, pps: ByteBuffer, vps: ByteBuffer) {
-        if (streaming) onSpsPpsVpsRtp(sps, pps, vps)
-    }*/
-    override fun onSpsPpsVps(sps: ByteBuffer, pps: ByteBuffer, vps: ByteBuffer?) {
+    // GetVideoData.onVideoInfo()'s pps/vps are natively nullable in RootEncoder 2.7.5
+    // (H265 has a vps, H264 doesn't) — no more empty-ByteBuffer workaround needed.
+    override fun onVideoInfo(sps: ByteBuffer, pps: ByteBuffer?, vps: ByteBuffer?) {
         if (streaming) {
-            val safeVps = vps ?: ByteBuffer.allocate(0) // VPS bo'lmasa bo'sh ByteBuffer
-            onSpsPpsVpsRtp(sps, pps, safeVps)
+            onVideoInfoRtp(sps, pps, vps)
         }
     }
 
@@ -320,39 +317,13 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
         audioFormat = mediaFormat
     }
 
-    fun setMicrophoneMode(microphoneMode: MicrophoneMode) {
-        when (microphoneMode) {
-            MicrophoneMode.SYNC -> {
-                microphoneManager = MicrophoneManagerManual()
-                audioEncoder = AudioEncoder(this)
-                audioEncoder.setGetFrame((microphoneManager as MicrophoneManagerManual).getGetFrame())
-                audioEncoder.setTsModeBuffer(false)
-            }
-
-            MicrophoneMode.ASYNC -> {
-                microphoneManager = MicrophoneManager(this)
-                audioEncoder = AudioEncoder(this)
-                audioEncoder.setTsModeBuffer(false)
-            }
-
-            MicrophoneMode.BUFFER -> {
-                microphoneManager = MicrophoneManager(this)
-                audioEncoder = AudioEncoder(this)
-                audioEncoder.setTsModeBuffer(true)
-            }
-        }
-    }
 
     fun replaceView(context: Context, uvcCamera: UVCCamera?) {
-        replaceGlInterface(OffScreenGlThread(context), uvcCamera)
+        replaceGlInterface(GlStreamInterface(context), uvcCamera)
     }
 
     fun replaceView(openGlView: OpenGlView, uvcCamera: UVCCamera?) {
         replaceGlInterface(openGlView, uvcCamera)
-    }
-
-    fun replaceView(lightOpenGlView: LightOpenGlView, uvcCamera: UVCCamera?) {
-        replaceGlInterface(lightOpenGlView, uvcCamera)
     }
 
     private fun replaceGlInterface(glInterface: GlInterface, uvcCamera: UVCCamera?) {
@@ -362,7 +333,6 @@ abstract class USBBaseNew : GetAacData, GetCameraData, GetVideoData, GetMicropho
                 it.removeMediaCodecSurface()
                 it.stop()
                 this.glInterface = glInterface
-                this.glInterface!!.init()
                 this.glInterface!!.setEncoderSize(videoEncoder.width, videoEncoder.height)
                 this.glInterface!!.setRotation(0)
                 this.glInterface!!.start()

@@ -12,7 +12,7 @@ pluginManagement {
         maven {
             url = uri("https://jitpack.io")
             content {
-                includeGroup("com.github.pedroSG94.rtmp-rtsp-stream-client-java")
+                includeGroup("com.github.pedroSG94.RootEncoder")
             }
         }
     }
@@ -25,7 +25,7 @@ dependencyResolutionManagement {
         maven {
             url = uri("https://jitpack.io")
             content {
-                includeGroup("com.github.pedroSG94.rtmp-rtsp-stream-client-java")
+                includeGroup("com.github.pedroSG94.RootEncoder")
             }
         }
     }

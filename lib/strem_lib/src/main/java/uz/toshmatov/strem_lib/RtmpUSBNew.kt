@@ -2,10 +2,9 @@ package uz.toshmatov.strem_lib
 
 import android.content.Context
 import android.media.MediaCodec
+import com.pedro.common.ConnectChecker
 import com.pedro.rtmp.rtmp.RtmpClient
-import com.pedro.rtmp.utils.ConnectCheckerRtmp
-import com.pedro.rtplibrary.view.LightOpenGlView
-import com.pedro.rtplibrary.view.OpenGlView
+import com.pedro.library.view.OpenGlView
 import java.nio.ByteBuffer
 
 
@@ -13,17 +12,11 @@ class RtmpUSBNew : USBBaseNew {
 
     private val rtmpClient: RtmpClient
 
-    constructor(openGlView: OpenGlView, connectChecker: ConnectCheckerRtmp) : super(openGlView) {
+    constructor(openGlView: OpenGlView, connectChecker: ConnectChecker) : super(openGlView) {
         rtmpClient = RtmpClient(connectChecker)
     }
 
-    constructor(lightOpenGlView: LightOpenGlView, connectChecker: ConnectCheckerRtmp) : super(
-        lightOpenGlView
-    ) {
-        rtmpClient = RtmpClient(connectChecker)
-    }
-
-    constructor(context: Context, connectChecker: ConnectCheckerRtmp) : super(context) {
+    constructor(context: Context, connectChecker: ConnectChecker) : super(context) {
         rtmpClient = RtmpClient(connectChecker)
     }
 
@@ -52,10 +45,10 @@ class RtmpUSBNew : USBBaseNew {
         rtmpClient.sendAudio(aacBuffer, info)
     }
 
-    override fun onSpsPpsVpsRtp(
+    override fun onVideoInfoRtp(
         sps: ByteBuffer,
-        pps: ByteBuffer,
-        vps: ByteBuffer
+        pps: ByteBuffer?,
+        vps: ByteBuffer?
     ) {
         rtmpClient.setVideoInfo(sps, pps, vps)
     }

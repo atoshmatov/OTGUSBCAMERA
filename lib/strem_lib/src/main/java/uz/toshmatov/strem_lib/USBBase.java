@@ -8,20 +8,18 @@ import android.util.Log;
 
 import com.pedro.encoder.Frame;
 import com.pedro.encoder.audio.AudioEncoder;
-import com.pedro.encoder.audio.GetAacData;
+import com.pedro.encoder.audio.GetAudioData;
 import com.pedro.encoder.input.audio.GetMicrophoneData;
 import com.pedro.encoder.input.audio.MicrophoneManager;
 import com.pedro.encoder.input.audio.MicrophoneManagerManual;
-import com.pedro.encoder.input.audio.MicrophoneMode;
 import com.pedro.encoder.input.video.GetCameraData;
 import com.pedro.encoder.utils.CodecUtil;
 import com.pedro.encoder.video.FormatVideoEncoder;
 import com.pedro.encoder.video.GetVideoData;
 import com.pedro.encoder.video.VideoEncoder;
-import com.pedro.rtplibrary.view.GlInterface;
-import com.pedro.rtplibrary.view.LightOpenGlView;
-import com.pedro.rtplibrary.view.OffScreenGlThread;
-import com.pedro.rtplibrary.view.OpenGlView;
+import com.pedro.library.view.GlInterface;
+import com.pedro.library.view.GlStreamInterface;
+import com.pedro.library.view.OpenGlView;
 import com.serenegiant.usb.UVCCamera;
 
 import java.io.IOException;
@@ -40,7 +38,7 @@ import java.nio.ByteBuffer;
  * Created by pedro on 7/07/17.
  */
 
-public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData, GetMicrophoneData {
+public abstract class USBBase implements GetAudioData, GetCameraData, GetVideoData, GetMicrophoneData {
 
     private static final String TAG = "Camera1Base";
 
@@ -64,27 +62,27 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
     public USBBase(OpenGlView openGlView) {
         context = openGlView.getContext();
         this.glInterface = openGlView;
-        this.glInterface.init();
         init();
     }
 
-    public USBBase(LightOpenGlView lightOpenGlView) {
-        context = lightOpenGlView.getContext();
-        this.glInterface = lightOpenGlView;
-        this.glInterface.init();
-        init();
-    }
-
+    // RootEncoder 2.7.5 removed LightOpenGlView entirely — GlStreamInterface (used below for the
+    // headless/background constructor) now covers what it used to provide, and GlInterface no
+    // longer exposes an init() method: Camera2Base's own constructors (decompiled 2.7.5 source)
+    // just assign glInterface directly with no init() call, so we mirror that here.
     public USBBase(Context context) {
         this.context = context;
-        glInterface = new OffScreenGlThread(context);
-        glInterface.init();
+        glInterface = new GlStreamInterface(context);
         init();
     }
 
+    // RootEncoder 2.7.5 dropped the old MicrophoneMode(SYNC/ASYNC/BUFFER) enum from
+    // com.pedro.encoder.input.audio — only the manual/sync flavor was ever used here
+    // (StreamService/RtmpUSB never selected ASYNC or BUFFER), so it's inlined directly.
     private void init() {
         videoEncoder = new VideoEncoder(this);
-        setMicrophoneMode(MicrophoneMode.SYNC);
+        microphoneManager = new MicrophoneManagerManual();
+        audioEncoder = new AudioEncoder(this);
+        audioEncoder.setGetFrame(((MicrophoneManagerManual) microphoneManager).getGetFrame());
     }
 
     /**
@@ -143,7 +141,10 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
             boolean noiseSuppressor) {
         microphoneManager.createMicrophone(sampleRate, isStereo, echoCanceler, noiseSuppressor);
         prepareAudioRtp(isStereo, sampleRate);
-        return audioEncoder.prepareAudioEncoder(bitrate, sampleRate, isStereo, microphoneManager.getMaxInputSize());
+        // RootEncoder 2.7.5: AudioEncoder.prepareAudioEncoder() dropped the maxInputSize param
+        // (MicrophoneManager.getMaxInputSize() no longer exists either) — buffer sizing is now
+        // handled internally by AudioEncoder/MicrophoneManager.
+        return audioEncoder.prepareAudioEncoder(bitrate, sampleRate, isStereo);
     }
 
     /**
@@ -157,12 +158,13 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
     }
 
     /**
-     * @param forceVideo force type codec used. FIRST_COMPATIBLE_FOUND, SOFTWARE, HARDWARE
-     * @param forceAudio force type codec used. FIRST_COMPATIBLE_FOUND, SOFTWARE, HARDWARE
+     * @param forceVideo force type codec used. FIRST_COMPATIBLE_FOUND, SOFTWARE, HARDWARE, CBR_PRIORITY
+     * @param forceAudio force type codec used. FIRST_COMPATIBLE_FOUND, SOFTWARE, HARDWARE, CBR_PRIORITY
      */
-    public void setForce(CodecUtil.Force forceVideo, CodecUtil.Force forceAudio) {
-        videoEncoder.setForce(forceVideo);
-        audioEncoder.setForce(forceAudio);
+    public void setForce(CodecUtil.CodecType forceVideo, CodecUtil.CodecType forceAudio) {
+        // RootEncoder 2.7.5 renamed BaseEncoder.setForce(CodecUtil.Force) -> forceCodecType(CodecUtil.CodecType)
+        videoEncoder.forceCodecType(forceVideo);
+        audioEncoder.forceCodecType(forceAudio);
     }
 
     /**
@@ -208,7 +210,7 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
      * @param height of preview in px.
      */
     public void startPreview(final UVCCamera uvcCamera, int width, int height) {
-        if (!isStreaming() && !onPreview && !(glInterface instanceof OffScreenGlThread)) {
+        if (!isStreaming() && !onPreview && !(glInterface instanceof GlStreamInterface)) {
             glInterface.setEncoderSize(width, height);
             glInterface.setRotation(0);
             glInterface.start();
@@ -226,7 +228,7 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
      * @stopStream to release camera properly if you will close activity.
      */
     public void stopPreview(UVCCamera uvcCamera) {
-        if (!isStreaming() && onPreview && !(glInterface instanceof OffScreenGlThread)) {
+        if (!isStreaming() && onPreview && !(glInterface instanceof GlStreamInterface)) {
             if (glInterface != null) {
                 glInterface.stop();
             }
@@ -290,26 +292,6 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
         }
     }
 
-    private void prepareGlView() {
-        if (glInterface != null) {
-            if (glInterface instanceof OffScreenGlThread) {
-                glInterface = new OffScreenGlThread(context);
-                ((OffScreenGlThread) glInterface).setFps(videoEncoder.getFps());
-            }
-            glInterface.init();
-            if (videoEncoder.getRotation() == 90 || videoEncoder.getRotation() == 270) {
-                glInterface.setEncoderSize(videoEncoder.getHeight(), videoEncoder.getWidth());
-            } else {
-                glInterface.setEncoderSize(videoEncoder.getWidth(), videoEncoder.getHeight());
-            }
-            glInterface.start();
-            if (videoEncoder.getInputSurface() != null) {
-                glInterface.addMediaCodecSurface(videoEncoder.getInputSurface());
-            }
-
-        }
-    }
-
     protected abstract void stopStreamRtp();
 
     /**
@@ -324,7 +306,7 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
             microphoneManager.stop();
             if (glInterface != null) {
                 glInterface.removeMediaCodecSurface();
-                if (glInterface instanceof OffScreenGlThread) {
+                if (glInterface instanceof GlStreamInterface) {
                     glInterface.stop();
                     uvcCamera.stopPreview();
                 }
@@ -441,7 +423,7 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
     protected abstract void getAacDataRtp(ByteBuffer aacBuffer, MediaCodec.BufferInfo info);
 
     @Override
-    public void getAacData(ByteBuffer aacBuffer, MediaCodec.BufferInfo info) {
+    public void getAudioData(ByteBuffer aacBuffer, MediaCodec.BufferInfo info) {
         if (recording && canRecord) {
             mediaMuxer.writeSampleData(audioTrack, aacBuffer, info);
         }
@@ -450,12 +432,16 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
         }
     }
 
-    protected abstract void onSpsPpsVpsRtp(ByteBuffer sps, ByteBuffer pps, ByteBuffer vps);
+    protected abstract void onVideoInfoRtp(ByteBuffer sps, ByteBuffer pps, ByteBuffer vps);
 
+    // GetVideoData.onVideoInfo()'s pps/vps are nullable in RootEncoder 2.7.5 (H265 has a vps,
+    // H264 doesn't) — USB path stays H264-only for now, pps is always non-null here, vps always
+    // null; onVideoInfoRtp() (RtmpUSB) forwards straight to RtmpClient.setVideoInfo() which
+    // accepts the same nullability.
     @Override
-    public void onSpsPpsVps(ByteBuffer sps, ByteBuffer pps, ByteBuffer vps) {
+    public void onVideoInfo(ByteBuffer sps, ByteBuffer pps, ByteBuffer vps) {
         if (streaming) {
-            onSpsPpsVpsRtp(sps, pps, vps);
+            onVideoInfoRtp(sps, pps, vps);
         }
     }
 
@@ -502,44 +488,13 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
         audioFormat = mediaFormat;
     }
 
-    /**
-     * Must be called before prepareAudio.
-     *
-     * @param microphoneMode mode to work accord to audioEncoder. By default ASYNC:
-     *                       SYNC using same thread. This mode could solve choppy audio or audio frame discarded.
-     *                       ASYNC using other thread.
-     */
-    public void setMicrophoneMode(MicrophoneMode microphoneMode) {
-        switch (microphoneMode) {
-            case SYNC:
-                microphoneManager = new MicrophoneManagerManual();
-                audioEncoder = new AudioEncoder(this);
-                audioEncoder.setGetFrame(((MicrophoneManagerManual) microphoneManager).getGetFrame());
-                audioEncoder.setTsModeBuffer(false);
-                break;
-            case ASYNC:
-                microphoneManager = new MicrophoneManager(this);
-                audioEncoder = new AudioEncoder(this);
-                audioEncoder.setTsModeBuffer(false);
-                break;
-            case BUFFER:
-                microphoneManager = new MicrophoneManager(this);
-                audioEncoder = new AudioEncoder(this);
-                audioEncoder.setTsModeBuffer(true);
-                break;
-        }
-    }
 
     public void replaceView(Context context, UVCCamera uvcCamera) {
-        replaceGlInterface(new OffScreenGlThread(context), uvcCamera);
+        replaceGlInterface(new GlStreamInterface(context), uvcCamera);
     }
 
     public void replaceView(OpenGlView openGlView, UVCCamera uvcCamera) {
         replaceGlInterface(openGlView, uvcCamera);
-    }
-
-    public void replaceView(LightOpenGlView lightOpenGlView, UVCCamera uvcCamera) {
-        replaceGlInterface(lightOpenGlView, uvcCamera);
     }
 
     /**
@@ -552,7 +507,6 @@ public abstract class USBBase implements GetAacData, GetCameraData, GetVideoData
                 this.glInterface.removeMediaCodecSurface();
                 this.glInterface.stop();
                 this.glInterface = glInterface;
-                this.glInterface.init();
                 this.glInterface.setEncoderSize(videoEncoder.getWidth(), videoEncoder.getHeight());
                 this.glInterface.setRotation(0);
                 this.glInterface.start();

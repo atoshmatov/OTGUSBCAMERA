@@ -66,7 +66,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import com.pedro.rtplibrary.view.OpenGlView
+import com.pedro.library.view.OpenGlView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uz.toshmatov.otg_usb_camera.ui.theme.OtgAccent

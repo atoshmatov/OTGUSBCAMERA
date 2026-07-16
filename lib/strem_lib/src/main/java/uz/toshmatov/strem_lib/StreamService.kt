@@ -18,10 +18,10 @@ import android.util.Log
 import android.view.PixelCopy
 import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
+import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.video.CameraHelper
-import com.pedro.rtmp.utils.ConnectCheckerRtmp
-import com.pedro.rtplibrary.rtmp.RtmpCamera2
-import com.pedro.rtplibrary.view.OpenGlView
+import com.pedro.library.rtmp.RtmpCamera2
+import com.pedro.library.view.OpenGlView
 import com.serenegiant.usb.USBMonitor
 import com.serenegiant.usb.UVCCamera
 import kotlinx.coroutines.CoroutineScope
@@ -585,8 +585,8 @@ class StreamService : Service() {
         }
     }
 
-    private val phoneCameraConnectChecker = object : ConnectCheckerRtmp {
-        override fun onConnectionSuccessRtmp() {
+    private val phoneCameraConnectChecker = object : ConnectChecker {
+        override fun onConnectionSuccess() {
             showNotification("Phone camera connected")
             resetPhoneCameraRestartGuard()
             serviceScope.launch { _isStreamingFlow.emit(true) }
@@ -612,26 +612,26 @@ class StreamService : Service() {
         // again unconditionally after every callback would open/close the camera + GL thread
         // forever — visible to the user as constant flicker/auto-restart. All three delegate
         // to handlePhoneCameraPreviewFailure(), which caps consecutive retries.
-        override fun onConnectionFailedRtmp(reason: String) {
+        override fun onConnectionFailed(reason: String) {
             Log.e(TAG, "Phone camera connection failed: $reason")
             showNotification("Phone camera failed: $reason")
             handlePhoneCameraPreviewFailure(reason)
         }
 
-        override fun onConnectionStartedRtmp(rtmpUrl: String) = showNotification("Phone camera connecting...")
-        override fun onNewBitrateRtmp(bitrate: Long) {}
+        override fun onConnectionStarted(url: String) = showNotification("Phone camera connecting...")
+        override fun onNewBitrate(bitrate: Long) {}
 
-        override fun onDisconnectRtmp() {
+        override fun onDisconnect() {
             showNotification("Phone camera disconnected")
             handlePhoneCameraPreviewFailure("disconnect")
         }
 
-        override fun onAuthErrorRtmp() {
+        override fun onAuthError() {
             showNotification("Phone camera auth error")
             handlePhoneCameraPreviewFailure("auth error")
         }
 
-        override fun onAuthSuccessRtmp() = showNotification("Phone camera auth success")
+        override fun onAuthSuccess() = showNotification("Phone camera auth success")
     }
 
     /**
@@ -843,33 +843,33 @@ class StreamService : Service() {
         }
     }
 
-    private val connectCheckerRtmp = object : ConnectCheckerRtmp {
-        override fun onConnectionSuccessRtmp() {
+    private val connectCheckerRtmp = object : ConnectChecker {
+        override fun onConnectionSuccess() {
             showNotification("Stream connected")
             serviceScope.launch { _isStreamingFlow.emit(true) }
         }
 
-        override fun onConnectionFailedRtmp(reason: String) {
+        override fun onConnectionFailed(reason: String) {
             showNotification("Failed: $reason")
             stopStream(true)
             serviceScope.launch { _isStreamingFlow.emit(false) }
         }
 
-        override fun onConnectionStartedRtmp(rtmpUrl: String) = showNotification("Connecting…")
-        override fun onNewBitrateRtmp(bitrate: Long) {}
-        override fun onDisconnectRtmp() {
+        override fun onConnectionStarted(url: String) = showNotification("Connecting…")
+        override fun onNewBitrate(bitrate: Long) {}
+        override fun onDisconnect() {
             showNotification("Disconnected")
             stopStream(true)
             serviceScope.launch { _isStreamingFlow.emit(false) }
         }
 
-        override fun onAuthErrorRtmp() {
+        override fun onAuthError() {
             showNotification("Auth error")
             stopStream(true)
             serviceScope.launch { _isStreamingFlow.emit(false) }
         }
 
-        override fun onAuthSuccessRtmp() = showNotification("Auth success")
+        override fun onAuthSuccess() = showNotification("Auth success")
     }
 
     /**
