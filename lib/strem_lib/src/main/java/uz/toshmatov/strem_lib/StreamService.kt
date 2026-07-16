@@ -66,18 +66,6 @@ class StreamService : Service() {
     private var phoneCameraRestartAttempts = 0
     private var lastPhoneCameraRestartAtMs = 0L
 
-    // True when the phone-camera RTMP stream was actively LIVE at the moment the OpenGlView's
-    // surface was lost (see clearView()). Camera2Base has no replaceView() for the phone camera
-    // (unlike RtmpUSB), so losing the surface — e.g. the screen turning off/locking while
-    // streaming, which is the normal way a handheld/mounted phone behaves after a few seconds
-    // without a touch — forces a full teardown via cleanupPhoneCamera() to avoid a GL crash.
-    // Previously, when the surface came back (screen on again), only startPreview() re-ran —
-    // the RTMP publish itself was silently NOT resumed, so the user saw the live preview
-    // "come back" a while later while actually no longer being on air, with no obvious
-    // indication anything had stopped. startPhoneCameraPreview() consults this flag to also
-    // resume the actual stream (not just the local preview) once the surface returns.
-    private var resumePhoneStreamOnSurfaceReturn = false
-
     var cameraWidth = 1280
     var cameraHeight = 960
 
@@ -697,8 +685,6 @@ class StreamService : Service() {
     fun stopStream(force: Boolean = false) {
         if (force) {
             endpoint = null
-            // User/system explicitly stopped — don't let a later surface-return auto-resume it.
-            resumePhoneStreamOnSurfaceReturn = false
         }
         try {
             if (isUsingPhoneCamera) {
@@ -798,22 +784,13 @@ class StreamService : Service() {
                 _phoneCameraFacingFlow.emit(if (camera2.cameraFacing == CameraHelper.Facing.FRONT) 0 else 1)
                 _cameraStateFlow.emit(CameraState.Phone)
             }
-
-            // We were actually LIVE when the surface got torn down (see clearView()) — resume
-            // the real RTMP publish now that preview is back up, not just the local preview.
-            // Fast path in startPhoneCameraStream() applies here: preview is on, prepared with
-            // the same lastConfig we just used above, so this reuses the running camera/GL
-            // thread and only reopens the RTMP connection — no second camera restart.
-            if (resumePhoneStreamOnSurfaceReturn) {
-                resumePhoneStreamOnSurfaceReturn = false
-                endpoint?.let { url ->
-                    Log.d(TAG, "startPhoneCameraPreview: surface returned while previously live — resuming stream")
-                    startPhoneCameraStream(url, lastConfig)
-                }
-            }
+            // NOTE: no separate "resume stream" step needed here anymore. setView()/clearView()
+            // now keep an active RTMP publish alive across background/foreground transitions via
+            // Camera2Base.replaceView() (see those methods) instead of tearing the stream down,
+            // so by the time startPreview() reaches this point the stream (if any) was never
+            // stopped in the first place.
         } catch (e: Exception) {
             Log.e(TAG, "Error starting phone camera preview: ${e.message}")
-            resumePhoneStreamOnSurfaceReturn = false
             serviceScope.launch { _cameraStateFlow.emit(CameraState.Phone) }
         }
     }
@@ -833,32 +810,52 @@ class StreamService : Service() {
         if (openGlView != view) {
             openGlView = view
             if (uvcCamera != null) {
-                // USB camera ulangan: RtmpUSB ni qayta yarat.
-                // replaceView() ishlatilmaydi — u preview/stream bo'lmasa init() chaqirmaydi,
-                // startPreview init bo'lmagan view da ishlamaydi.
-                runCatching { rtmpUSB?.stopPreview(uvcCamera) }
-                rtmpUSB = RtmpUSB(view, connectCheckerRtmp)
-                runCatching { rtmpUSB!!.startPreview(uvcCamera!!, cameraWidth, cameraHeight) }
-            } else if (rtmpCamera2 != null && !isUsingPhoneCamera) {
-                // View changed (e.g. Activity recreated) while NOT streaming — the existing
-                // RtmpCamera2 is bound to the OLD OpenGlView and can't be reused for a new
-                // one. Tear it down; the caller always calls startPreview() right after
-                // setView(), which will build a fresh instance for the new view.
-                // If a stream IS active, we deliberately leave it alone here — recreating
-                // this instance mid-stream is out of scope and riskier than doing nothing.
-                cleanupPhoneCamera()
+                val usb = rtmpUSB
+                if (usb != null && (usb.isStreaming || usb.isOnPreview)) {
+                    // Live/headless USBBase instance (put into headless mode by clearView()'s
+                    // replaceView(context, uvcCamera) below) — switch its GlInterface back to the
+                    // visible OpenGlView WITHOUT rebuilding it. USBBase.replaceView(OpenGlView,
+                    // UVCCamera) only re-binds the camera's preview texture to the new surface;
+                    // it never touches videoEncoder/audioEncoder/rtmpClient (decompiled
+                    // USBBase.replaceGlInterface()), so an active RTMP publish is untouched.
+                    // Rebuilding `rtmpUSB` from scratch here (the old behavior) orphaned the live
+                    // instance — including its open RTMP connection — while stealing the camera's
+                    // preview texture for the new, unconnected instance, silently killing the
+                    // stream on every foreground return.
+                    runCatching { usb.replaceView(view, uvcCamera!!) }
+                } else {
+                    // No live instance to preserve (first attach, or nothing was ever started) —
+                    // safe to build fresh.
+                    runCatching { rtmpUSB?.stopPreview(uvcCamera) }
+                    rtmpUSB = RtmpUSB(view, connectCheckerRtmp)
+                    runCatching { rtmpUSB!!.startPreview(uvcCamera!!, cameraWidth, cameraHeight) }
+                }
+            } else if (rtmpCamera2 != null) {
+                // Phone camera: existing instance may be headless (backgrounded via clearView()'s
+                // replaceView(applicationContext) below) or bound to a stale OpenGlView (Activity
+                // recreated). Camera2Base.replaceView(OpenGlView) (decompiled RootEncoder 2.7.5
+                // Camera2Base.java — replaceGlInterface()) swaps the GL interface back to the
+                // visible surface and, if streaming/recording/onPreview, reopens the camera
+                // against it — WITHOUT touching the video/audio encoders or the RTMP connection.
+                // If idle, it just swaps the reference. Either way this never needs a full
+                // teardown+rebuild, so an active publish survives the transition untouched.
+                runCatching { rtmpCamera2?.replaceView(view) }
             }
-            // Phone camera (no existing instance, or already handled above):
-            // the caller's follow-up startPreview() call resolves it.
+            // Phone camera (no existing instance): the caller's follow-up startPreview() call
+            // builds one.
         }
     }
 
     fun clearView() {
         openGlView = null
 
-        // USB camera: offscreen rejimga o'tish — streaming to'xtatilmaydi.
-        // Camera2Base (RtmpCamera2) uchun replaceView yo'q, shuning uchun phone camera
-        // streaming background'da to'xtatilishi kerak (GL crash + audio native abort oldini olish).
+        // Both camera paths: switch to headless/offscreen rendering — streaming is NOT torn
+        // down. Camera2Base and USBBase both expose replaceView(Context)/(Context, UVCCamera),
+        // which swap the GL interface to a headless GlStreamInterface without touching the
+        // video/audio encoders or the RTMP connection (confirmed via decompiled RootEncoder
+        // 2.7.5 Camera2Base.replaceGlInterface(): it only closes/reopens the camera session,
+        // gated on isStreaming()/isRecording()/isOnPreview() — stopStream()/stopPreview() are
+        // never called). This is RootEncoder's official mechanism for background streaming.
         if (uvcCamera != null) {
             // USB: OffScreenGlThread ga o'tish → stream background'da davom etadi
             runCatching { rtmpUSB?.replaceView(applicationContext, uvcCamera) }
@@ -866,14 +863,14 @@ class StreamService : Service() {
                 runCatching { rtmpUSB?.stopPreview(uvcCamera) }
             }
         } else {
-            // Phone camera: Camera2Base replaceView yo'q → surface yo'q bo'lsa GL crash + audio abort.
-            // Surface yo'qoldi → streamni to'xtatish xavfsizroq.
-            // Capture BEFORE cleanupPhoneCamera() (which nulls rtmpCamera2) whether we were
-            // actually live, so startPhoneCameraPreview() can resume the real stream — not
-            // just the preview — once the surface comes back.
-            resumePhoneStreamOnSurfaceReturn = isUsingPhoneCamera && rtmpCamera2?.isStreaming == true
-            cleanupPhoneCamera()
-            Log.d(TAG, "clearView: phone camera stopped (surface destroyed)")
+            // Phone camera: switch RtmpCamera2 to headless render via replaceView(Context) so an
+            // active preview/stream keeps running in the background instead of being torn down.
+            val cam2 = rtmpCamera2
+            if (cam2 != null && (cam2.isStreaming || cam2.isOnPreview)) {
+                runCatching { cam2.replaceView(applicationContext) }
+                Log.d(TAG, "clearView: phone camera switched to headless render, stream/preview continues in background")
+            }
+            // No live camera/preview — nothing to preserve, leave state as-is.
         }
     }
 
