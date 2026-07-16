@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -429,11 +430,36 @@ fun LivePreviewScreen(
                             .size(innerSize)
                             .clip(RoundedCornerShape(innerCorner))
                             .background(innerColor)
-                            .clickable(
+                            // Root cause (confirmed via real-device logcat, Samsung Galaxy A16):
+                            // a single accidental/incidental touch (screen kept on + unlocked the
+                            // whole time streaming — see MainActivity's FLAG_KEEP_SCREEN_ON) landed
+                            // on this button while ON AIR and instantly force-stopped a live
+                            // broadcast via a plain tap, with zero confirmation. The user perceived
+                            // this as the stream "closing/opening by itself" even though the app
+                            // was behaving exactly as coded — the code had no bug, the single-tap
+                            // STOP affordance itself was the hazard. Starting a stream from idle is
+                            // low-risk (nothing bad happens if it fires accidentally), so only the
+                            // destructive STOP action is hardened here: it now requires a deliberate
+                            // long-press. A plain tap while live is a no-op with a hint instead.
+                            .combinedClickable(
                                 interactionSource = streamInteraction,
-                                indication = null
+                                indication = null,
+                                onLongClick = {
+                                    if (isStreaming) {
+                                        viewModel.onStreamControlButtonClick(rtmpUrl)
+                                    }
+                                }
                             ) {
-                                if (rtmpUrl.isNotBlank()) {
+                                if (isStreaming) {
+                                    // Plain tap while live no longer stops the stream — see comment
+                                    // above. Nudge the user toward the long-press instead of doing
+                                    // nothing silently.
+                                    Toast.makeText(
+                                        context,
+                                        "TO'XTATISH UCHUN BOSIB TURING",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else if (rtmpUrl.isNotBlank()) {
                                     viewModel.onStreamControlButtonClick(rtmpUrl)
                                 } else {
                                     // Oldin bu yerda hech qanday feedback yo'q edi — tugma
@@ -495,7 +521,10 @@ fun LivePreviewScreen(
             // Hint
             Text(
                 text = when {
-                    isStreaming -> "STOP UCHUN BOSING"
+                    // Hold-to-stop (see the stream button's combinedClickable above) — guards
+                    // against an accidental/incidental single tap silently killing a live
+                    // broadcast while the screen is kept on and unlocked during streaming.
+                    isStreaming -> "TO'XTATISH UCHUN BOSIB TURING"
                     rtmpUrl.isBlank() -> "RTMP URL KIRITING"
                     else -> "LIVE UCHUN BOSING"
                 },
