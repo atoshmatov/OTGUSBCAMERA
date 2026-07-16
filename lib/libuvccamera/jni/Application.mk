@@ -26,3 +26,9 @@ APP_PLATFORM := android-23
 APP_ABI := armeabi-v7a arm64-v8a
 #APP_OPTIM := debug
 APP_OPTIM := release
+
+# 16 KB page-size compatibility (Android 15+ requirement / Google Play warning).
+# Applies to every module built through this Application.mk (UVCCamera, jpeg-turbo,
+# libusb100, libuvc) since they all share this single ndk-build invocation.
+# See: https://developer.android.com/guide/practices/page-sizes#build-native
+APP_LDFLAGS := -Wl,-z,max-page-size=16384

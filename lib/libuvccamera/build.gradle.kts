@@ -19,6 +19,11 @@ android {
         }
     }
 
+    // Match the app module's NDK version so the ndk-build toolchain that produces
+    // libUVCCamera.so / libjpeg-turbo.so / libusb100.so / libuvc.so is the modern
+    // one that correctly honors the 16 KB page-size linker flag set in jni/Application.mk.
+    ndkVersion = "27.0.12077973"
+
     externalNativeBuild {
         ndkBuild {
             path = file("jni/Android.mk")
