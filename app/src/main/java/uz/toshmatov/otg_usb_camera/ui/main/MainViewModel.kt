@@ -112,7 +112,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun getRtmpEndpoint(): String = _settings.value.rtmpUrl
 
     fun onStreamControlButtonClick(endpoint: String) {
-        val s = service ?: return
+        val s = service ?: run {
+            // Bu yerda avval hech qanday log yo'q edi — agar service hali
+            // attachService() orqali ulanmagan bo'lsa (masalan onServiceConnected
+            // hali chaqirilmagan), tugma bosilganda mutlaqo jimgina hech narsa
+            // bo'lmasdi va logcat'da ham iz qolmasdi. Endi kamida diagnostika
+            // uchun log yoziladi.
+            Log.e("MainViewModel", "onStreamControlButtonClick: service not attached yet, ignoring click")
+            return
+        }
         if (_isStreaming.value) {
             viewModelScope.launch(Dispatchers.IO) { s.stopStream(true) }
         } else {

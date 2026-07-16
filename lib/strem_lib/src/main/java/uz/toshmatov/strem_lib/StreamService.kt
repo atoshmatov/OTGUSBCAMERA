@@ -413,7 +413,14 @@ class StreamService : Service() {
                     serviceScope.launch { _isStreamingFlow.emit(true) }
                     showNotification("USB Camera Streaming")
                     true
-                } else false
+                } else {
+                    // Bu tarmoq avval hech qanday log yozmasdi — prepareVideo()/prepareAudio()
+                    // xatosiz (istisnosiz) false qaytarsa, chaqiruvchi tomonda ("hech narsa
+                    // bo'lmaydi, xato ham chiqmaydi") aniq shu holat yuz bergan bo'lishi mumkin.
+                    // startPhoneCameraStreamFullRebuild() bilan bir xil darajada logga yozamiz.
+                    Log.e(TAG, "USB stream prepare failed: prepareVideo/prepareAudio returned false")
+                    false
+                }
             } ?: false
         } catch (e: Exception) {
             Log.e(TAG, "Error starting USB stream: ${e.message}", e)

@@ -2,6 +2,7 @@ package uz.toshmatov.otg_usb_camera.ui.main
 
 import android.content.res.Configuration
 import android.view.SurfaceHolder
+import android.widget.Toast
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -435,6 +436,18 @@ fun LivePreviewScreen(
                             ) {
                                 if (rtmpUrl.isNotBlank()) {
                                     viewModel.onStreamControlButtonClick(rtmpUrl)
+                                } else {
+                                    // Oldin bu yerda hech qanday feedback yo'q edi — tugma
+                                    // bosilganda mutlaqo "hech narsa bo'lmagandek" tuyulardi
+                                    // (hint matni juda kichik/xira, bosishga reaktsiya emas).
+                                    // Endi aniq xabar chiqadi va foydalanuvchi to'g'ridan-to'g'ri
+                                    // RTMP sozlamalariga yo'naltiriladi.
+                                    Toast.makeText(
+                                        context,
+                                        "RTMP URL manzilini kiriting",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    onOpenStreamSettings()
                                 }
                             }
                     )
